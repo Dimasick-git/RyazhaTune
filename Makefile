@@ -10,7 +10,7 @@ export WANT_WAV 	:= 1
 # используется оверлеем как штатная библиотечная возможность. Изменять pin
 # можно только вместе с полной devkitA64-проверкой CI.
 LIBRYAZHAHAND_REPO ?= https://github.com/Dimasick-git/libryazhahand-deko.git
-LIBRYAZHAHAND_PIN  ?= 9938d793b36d80dcaddbe20dff49384899518667
+LIBRYAZHAHAND_PIN  ?= 0f3706bfa40b51d5ddb0d0e13484d5cba76a5e14
 RYAZHAHAND_DIR     ?= overlay/lib/libryazhahand
 
 all: overlay nxExt module
