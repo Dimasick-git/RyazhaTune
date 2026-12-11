@@ -15,8 +15,7 @@ void Exit();
  *
  * This is the system/game target: the codec sits after application mixing, so
  * it affects the analogue output as a whole. HDMI audio in docked mode does
- * not pass through this codec and returns an error instead of pretending the
- * setting was applied.
+ * not pass through this codec. Errors reported here are codec access failures.
  */
 Result Apply(bool enabled, const std::array<s8, BandCount>& gains_db);
 

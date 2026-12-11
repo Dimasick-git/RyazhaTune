@@ -204,8 +204,14 @@ void FiveBandEqualizer::Process(std::int16_t* samples, std::size_t frame_count) 
         return;
 
     const std::uint64_t requested = m_requested.load(std::memory_order_acquire);
-    if (requested != m_applied)
-        BeginTransition(requested);
+    if (requested != m_applied) {
+        // Changes to a disabled curve only update the saved gains. If the
+        // last active curve is fading out, keep its original fade deadline.
+        if (!(requested & 1ULL) && (m_bypass || m_target_bypass))
+            m_applied = requested;
+        else
+            BeginTransition(requested);
+    }
 
     if (m_bypass && m_transition_frames == 0)
         return;
@@ -216,6 +222,8 @@ void FiveBandEqualizer::Process(std::int16_t* samples, std::size_t frame_count) 
 
     for (std::size_t frame = 0; frame < frame_count; ++frame) {
         AdvanceTransition();
+        if (m_bypass)
+            break;
 
         for (std::size_t channel = 0; channel < 2; ++channel) {
             float value = static_cast<float>(samples[frame * 2 + channel]) * kInputScale;

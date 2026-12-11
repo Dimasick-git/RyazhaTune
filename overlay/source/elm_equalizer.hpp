@@ -18,6 +18,7 @@
 class EqualizerTuner final : public tsl::elm::Element {
 public:
     static constexpr std::size_t BandCount = 5;
+    static constexpr s32 Height = 226;
     using GainChanged = std::function<void(std::size_t, s8)>;
 
     EqualizerTuner(const std::array<s8, BandCount>& gains,
@@ -30,15 +31,16 @@ public:
     void layout(u16 parentX, u16 parentY, u16 parentWidth, u16 parentHeight) override;
     tsl::elm::Element* requestFocus(tsl::elm::Element* oldFocus,
                                     tsl::FocusDirection direction) override;
+    void setFocused(bool focused) override;
     bool onTouch(tsl::elm::TouchEvent event, s32 currX, s32 currY,
                  s32 prevX, s32 prevY, s32 initialX, s32 initialY) override;
 
     void setGain(std::size_t band, s8 gain);
     void setGains(const std::array<s8, BandCount>& gains);
+    void setProcessingEnabled(bool enabled) { m_processingEnabled = enabled; }
     bool handleTuningInput(u64 keysDown, u64 keysHeld);
 
 private:
-    static constexpr s32 Height = 226;
     static constexpr s8 MinGain = -12;
     static constexpr s8 MaxGain = 12;
 
@@ -51,6 +53,7 @@ private:
     std::array<std::string, BandCount> m_labels;
     GainChanged m_gainChanged;
     std::size_t m_selected{0};
+    bool m_processingEnabled{false};
     bool m_editing{false};
     bool m_dragging{false};
     int m_holdDirection{0};

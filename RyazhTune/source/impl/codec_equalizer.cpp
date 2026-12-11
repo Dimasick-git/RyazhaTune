@@ -101,6 +101,40 @@ u16 CoefficientFor(std::size_t band, s8 gain_db) {
     return static_cast<u16>((neutral * reference + ReferenceNeutral / 2) / ReferenceNeutral);
 }
 
+Result LatchCoefficients(CodecBus &bus) {
+    u16 control1 = 0;
+    R_TRY(bus.Read(RegEqControl1, control1));
+    const u16 base = static_cast<u16>(control1 & ~(EqAdcSource | EqLatch));
+    if (control1 & EqLatch)
+        R_TRY(bus.Write(RegEqControl1, base));
+    R_TRY(bus.Write(RegEqControl1, static_cast<u16>(base | EqLatch)));
+    return bus.Write(RegEqControl1, base);
+}
+
+Result ProgramCurve(CodecBus &bus, const std::array<s8, BandCount>& gains_db,
+                    bool use_current_curve, u16 control2) {
+    bool changed = false;
+    for (std::size_t band = 0; band < BandCount; ++band) {
+        if (use_current_curve && gains_db[band] == g_applied_gains[band])
+            continue;
+        R_TRY(bus.WritePrivate(CoefficientSlots[band], CoefficientFor(band, gains_db[band])));
+        changed = true;
+    }
+
+    const u16 enabled_control = static_cast<u16>((control2 | EqStageMask) & ~EqLowPassType);
+    if (enabled_control != control2) {
+        const Result rc = bus.Write(RegEqControl2, enabled_control);
+        if (R_FAILED(rc)) {
+            (void)bus.Write(RegEqControl2, control2);
+            return rc;
+        }
+    }
+    const Result rc = changed ? LatchCoefficients(bus) : 0;
+    if (R_FAILED(rc) && enabled_control != control2)
+        (void)bus.Write(RegEqControl2, control2);
+    return rc;
+}
+
 } // namespace
 
 Result Initialize() {
@@ -126,43 +160,32 @@ Result Apply(bool enabled, const std::array<s8, BandCount>& gains_db) {
     CodecBus bus;
     R_TRY(bus.Open());
 
-    // A successful vendor-ID read also distinguishes handheld analogue output
-    // from configurations where the codec is unavailable (notably HDMI dock).
+    // Confirm that the analogue codec is reachable before touching its EQ.
     u16 vendor_id = 0;
     R_TRY(bus.Read(RegVendorId, vendor_id));
     (void)vendor_id;
 
     u16 control2 = 0;
+    R_TRY(bus.Read(RegEqControl2, control2));
     if (!enabled) {
-        R_TRY(bus.Read(RegEqControl2, control2));
         const Result rc = bus.Write(RegEqControl2, static_cast<u16>(control2 & ~EqStageMask));
         if (R_SUCCEEDED(rc))
             g_active = false;
         return rc;
     }
 
-    bool coefficients_changed = !g_active;
-    for (std::size_t band = 0; band < BandCount; ++band) {
-        if (g_active && gains_db[band] == g_applied_gains[band])
-            continue;
-        R_TRY(bus.WritePrivate(CoefficientSlots[band], CoefficientFor(band, gains_db[band])));
-        coefficients_changed = true;
+    const bool stages_enabled = (control2 & EqStageMask) == EqStageMask;
+    const bool had_curve = g_active && stages_enabled;
+    // A failed write can leave partially updated coefficients. Invalidate the
+    // cache and try restoring the last audible curve before reporting failure.
+    g_active = false;
+    const Result curve_rc = ProgramCurve(bus, gains_db, had_curve, control2);
+    if (R_FAILED(curve_rc)) {
+        if (had_curve)
+            g_active = R_SUCCEEDED(ProgramCurve(bus, g_applied_gains, false, control2));
+        return curve_rc;
     }
 
-    if (!g_active) {
-        R_TRY(bus.Read(RegEqControl2, control2));
-        control2 = static_cast<u16>((control2 | EqStageMask) & ~EqLowPassType);
-        R_TRY(bus.Write(RegEqControl2, control2));
-    }
-
-    if (!coefficients_changed)
-        return 0;
-
-    u16 control1 = 0;
-    R_TRY(bus.Read(RegEqControl1, control1));
-    control1 = static_cast<u16>(control1 & ~EqAdcSource); // DAC/output path
-    R_TRY(bus.Write(RegEqControl1, static_cast<u16>(control1 | EqLatch)));
-    R_TRY(bus.Write(RegEqControl1, control1));
     g_applied_gains = gains_db;
     g_active = true;
     return 0;

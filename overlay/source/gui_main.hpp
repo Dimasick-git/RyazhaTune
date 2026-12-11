@@ -99,7 +99,7 @@ public:
                      HidAnalogStickState joyStickPosRight) override;
 
 private:
-    bool applySettings();
+    bool applySettings(const TuneEqualizerSettings& next);
     void applyPreset(std::size_t index, bool enable);
     void refreshPresetLabel();
     void refreshTargetLabel();

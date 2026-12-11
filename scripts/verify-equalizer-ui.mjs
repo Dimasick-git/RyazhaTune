@@ -16,10 +16,11 @@ const tesla = fs.readFileSync('overlay/lib/libryazhahand/libtesla/include/tesla.
 
 const failures = [];
 
-const handler = gui.match(
-  /bool EqualizerGui::handleInput[\s\S]*?\n}\n\n\/\/ =============================================================================/,
+const inputHandler = (source, className) => source.match(
+  new RegExp(`bool ${className}::handleInput[\\s\\S]*?\\r?\\n}\\r?\\n`),
 )?.[0] ?? '';
 
+const handler = inputHandler(gui, 'EqualizerGui');
 if (!handler) {
   failures.push('EqualizerGui::handleInput was not found');
 } else if (/KEY_LEFT[\s\S]*?(goBack|swapTo|changeTo)/.test(handler)) {
@@ -63,7 +64,7 @@ if (gui.includes('m_band_sliders') || gui.includes('m_band_items') || gui.includ
   failures.push('legacy per-row or RU/EN-only EQ UI is still present');
 
 for (const token of ['BandCount = 5', 'TrackTop', 'TrackBottom', 'handleTuningInput',
-                     'onTouch', 'requestGain', 'Changes apply instantly']) {
+                     'onTouch', 'requestGain', 'A edit/B done · L/R band · ↑/↓ gain']) {
   if (!tuner.includes(token) && !tunerHeader.includes(token) && !gui.includes(token))
     failures.push(`five-fader live tuner contract missing: ${token}`);
 }
@@ -92,10 +93,21 @@ if (!/target == TUNE_EQUALIZER_TARGET_MUSIC/.test(player)
     || !/codec_equalizer::Apply\(system_enabled/.test(player)
     || !/g_equalizer\.SetSettings\(software\)/.test(player))
   failures.push('music/system targets are not routed to separate DSP backends');
+if (!/codec_equalizer::Apply\(system_enabled, hardware_gains\);\s*if \(R_FAILED\(hardware_rc\)\)\s*return hardware_rc/.test(player))
+  failures.push('codec errors must propagate for both enabling and disabling system EQ');
 
-const inputHandler = (source, className) => source.match(
-  new RegExp(`bool ${className}::handleInput[\\s\\S]*?\\n}\\n`),
-)?.[0] ?? '';
+const editor = gui.slice(gui.indexOf('tsl::elm::Element* EqualizerGui::createUI()'),
+                         gui.indexOf('bool EqualizerGui::handleInput('));
+const controls = ['m_list->addItem(m_enable_toggle)', 'm_list->addItem(m_target_item)',
+                  'm_list->addItem(m_preset_item)', 'm_list->addItem(m_tuner,',
+                  'm_list->addItem(reset)'];
+const positions = controls.map(control => editor.indexOf(control));
+if (positions.some((position, index) => position < 0 || (index > 0 && position <= positions[index - 1])))
+  failures.push('EQ controls must show power, target, preset, faders and reset in that order');
+if (!editor.includes('applyPreset(next, true)') || !editor.includes('applyPreset(0, false)')
+    || !/void EqualizerGui::setBandGain[\s\S]*?next.enabled = 1;[\s\S]*?applySettings\(next\)/.test(gui))
+  failures.push('faders and presets must enable the EQ while reset preserves its on/off state');
+
 if (/KEY_LEFT[\s\S]*?goBack/.test(inputHandler(gui, 'LanguageGui'))
     || /KEY_LEFT[\s\S]*?goBack/.test(inputHandler(gui, 'StartupSettingsGui')))
   failures.push('child settings pages must use B, not LEFT, for back navigation');

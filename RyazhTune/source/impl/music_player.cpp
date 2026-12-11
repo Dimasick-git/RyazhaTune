@@ -2444,7 +2444,7 @@ namespace tune::impl {
             && g_equalizer_settings.target == TUNE_EQUALIZER_TARGET_SYSTEM;
         if (system_enabled || system_was_enabled) {
             const Result hardware_rc = codec_equalizer::Apply(system_enabled, hardware_gains);
-            if (system_enabled && R_FAILED(hardware_rc))
+            if (R_FAILED(hardware_rc))
                 return hardware_rc;
         }
 

@@ -20,6 +20,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <string_view>
 
 // =============================================================================
 // PlayerRightDest + browser return path globals
@@ -582,14 +583,20 @@ EqualizerGui::~EqualizerGui() {
     delete m_list;
 }
 
-bool EqualizerGui::applySettings() {
-    if (R_SUCCEEDED(tuneSetEqualizerSettings(&m_settings))) {
-        s_equalizer_state_changed = true;
-        return true;
-    } else if (tsl::notification) {
-        tsl::notification->showNow(i18n::t(i18n::Str::GenericError));
+bool EqualizerGui::applySettings(const TuneEqualizerSettings& next) {
+    if (R_FAILED(tuneSetEqualizerSettings(&next))) {
+        if (tsl::notification)
+            tsl::notification->showNow(i18n::t(i18n::Str::GenericError));
+        return false;
     }
-    return false;
+    const bool enabledChanged = m_settings.enabled != next.enabled;
+    m_settings = next;
+    if (enabledChanged) {
+        m_enable_toggle->setState(m_settings.enabled != 0);
+        m_tuner->setProcessingEnabled(m_settings.enabled != 0);
+    }
+    s_equalizer_state_changed = true;
+    return true;
 }
 
 void EqualizerGui::refreshPresetLabel() {
@@ -612,27 +619,15 @@ void EqualizerGui::applyPreset(std::size_t index, bool enable) {
     if (index >= kEqualizerPresets.size())
         index = 0;
 
-    const TuneEqualizerSettings previous = m_settings;
+    TuneEqualizerSettings next = m_settings;
     if (enable)
-        m_settings.enabled = 1;
-    m_settings.reserved = 0;
-    for (std::size_t band = 0; band < TUNE_EQUALIZER_BAND_COUNT; ++band)
-        m_settings.gains_db[band] = kEqualizerPresets[index].gains[band];
-    if (m_tuner)
-        m_tuner->setGains(kEqualizerPresets[index].gains);
-    if (enable && m_enable_toggle)
-        m_enable_toggle->setState(true);
-    if (!applySettings()) {
-        m_settings = previous;
-        if (m_tuner) {
-            std::array<s8, TUNE_EQUALIZER_BAND_COUNT> restored{};
-            std::copy(std::begin(m_settings.gains_db), std::end(m_settings.gains_db), restored.begin());
-            m_tuner->setGains(restored);
-        }
-        if (m_enable_toggle)
-            m_enable_toggle->setState(m_settings.enabled != 0);
+        next.enabled = 1;
+    const auto& gains = kEqualizerPresets[index].gains;
+    std::copy(gains.begin(), gains.end(), next.gains_db);
+    if (applySettings(next)) {
+        m_tuner->setGains(gains);
+        refreshPresetLabel();
     }
-    refreshPresetLabel();
 }
 
 void EqualizerGui::setBandGain(std::size_t band, int gain) {
@@ -644,57 +639,34 @@ void EqualizerGui::setBandGain(std::size_t band, int gain) {
     if (m_settings.gains_db[band] == clamped)
         return;
 
-    const TuneEqualizerSettings previous = m_settings;
-    // A fader is an active control: moving it enables the currently selected
-    // backend so the user hears the change immediately instead of wondering
-    // why the graph moved silently.
-    m_settings.enabled = 1;
-    m_settings.gains_db[band] = clamped;
-    if (m_enable_toggle)
-        m_enable_toggle->setState(true);
-    if (!applySettings()) {
-        m_settings = previous;
-        if (m_enable_toggle)
-            m_enable_toggle->setState(m_settings.enabled != 0);
+    TuneEqualizerSettings next = m_settings;
+    next.enabled = 1;
+    next.gains_db[band] = clamped;
+    if (applySettings(next)) {
+        m_tuner->setGain(band, clamped);
+        refreshPresetLabel();
     }
-    if (m_tuner)
-        m_tuner->setGain(band, m_settings.gains_db[band]);
-    refreshPresetLabel();
 }
 
 tsl::elm::Element* EqualizerGui::createUI() {
     blockShoulderJump.store(false, std::memory_order_release);
     i18n::syncFromConfig();
-    m_frame = new SysTuneOverlayFrame(
-        i18n::text("5-band EQ"), "");
+    m_frame = new SysTuneOverlayFrame("", "", /*showLanguageShortcut=*/false);
     m_list = new tsl::elm::List();
 
     if (R_FAILED(tuneGetEqualizerSettings(&m_settings)))
         m_settings = config::get_equalizer_settings();
 
-    m_list->addItem(new tsl::elm::CompactCategoryHeader(
-        sectionTitle("Live tuner", "Changes apply instantly")));
-
-    std::array<s8, TUNE_EQUALIZER_BAND_COUNT> tunerGains{};
-    std::copy(std::begin(m_settings.gains_db), std::end(m_settings.gains_db), tunerGains.begin());
-    m_tuner = new EqualizerTuner(
-        tunerGains, equalizerBandLabels(),
-        [this](std::size_t band, s8 gain) { setBandGain(band, gain); });
-    m_list->addItem(m_tuner, 226);
-
-    m_list->addItem(new tsl::elm::CompactCategoryHeader(
-        sectionTitle("A edit/B done · L/R band · ↑/↓ gain", "Music DSP · Game/System output")));
+    m_list->addItem(new tsl::elm::CompactCategoryHeader(i18n::text("5-band EQ")));
 
     m_enable_toggle = new tsl::elm::CompactToggleListItem(
         i18n::text("Equalizer"), m_settings.enabled != 0,
         i18n::t(i18n::Str::On), i18n::t(i18n::Str::Off));
     m_enable_toggle->setStateChangedListener([this](bool enabled) {
-        const u8 previous = m_settings.enabled;
-        m_settings.enabled = enabled ? 1 : 0;
-        if (!applySettings()) {
-            m_settings.enabled = previous;
-            m_enable_toggle->setState(previous != 0);
-        }
+        TuneEqualizerSettings next = m_settings;
+        next.enabled = enabled ? 1 : 0;
+        if (!applySettings(next))
+            m_enable_toggle->setState(m_settings.enabled != 0);
     });
     m_list->addItem(m_enable_toggle);
 
@@ -703,14 +675,11 @@ tsl::elm::Element* EqualizerGui::createUI() {
     m_target_item->setClickListener([this](u64 keys) -> bool {
         if (!(keys & HidNpadButton_A))
             return false;
-        const u8 previous = m_settings.target;
-        m_settings.target = previous == TUNE_EQUALIZER_TARGET_SYSTEM
+        TuneEqualizerSettings next = m_settings;
+        next.target = m_settings.target == TUNE_EQUALIZER_TARGET_SYSTEM
             ? TUNE_EQUALIZER_TARGET_MUSIC : TUNE_EQUALIZER_TARGET_SYSTEM;
-        refreshTargetLabel();
-        if (!applySettings()) {
-            m_settings.target = previous;
+        if (applySettings(next))
             refreshTargetLabel();
-        }
         return true;
     });
     m_list->addItem(m_target_item);
@@ -727,6 +696,33 @@ tsl::elm::Element* EqualizerGui::createUI() {
         return true;
     });
     m_list->addItem(m_preset_item);
+
+    std::array<s8, TUNE_EQUALIZER_BAND_COUNT> tunerGains{};
+    std::copy(std::begin(m_settings.gains_db), std::end(m_settings.gains_db), tunerGains.begin());
+    m_tuner = new EqualizerTuner(
+        tunerGains, equalizerBandLabels(),
+        [this](std::size_t band, s8 gain) { setBandGain(band, gain); });
+    m_tuner->setProcessingEnabled(m_settings.enabled != 0);
+    m_list->addItem(m_tuner, EqualizerTuner::Height);
+
+    const std::string controls = i18n::text("A edit/B done · L/R band · ↑/↓ gain");
+    constexpr std::string_view separator = " · ";
+    const auto split = controls.find(separator);
+    m_list->addItem(new tsl::elm::CustomDrawer(
+        [first = controls.substr(0, split),
+         second = split == std::string::npos ? std::string{} : controls.substr(split + separator.size())]
+        (tsl::gfx::Renderer* renderer, s32 x, s32 y, s32 width, s32) {
+            constexpr u32 font = 15;
+            const auto color = tsl::gfx::Renderer::a(tsl::bottomTextColor);
+            const auto drawLine = [&](const std::string& line, s32 baseline) {
+                const s32 textWidth = renderer->getTextDimensions(line, false, font).first;
+                renderer->drawString(line, false, x + std::max(7, (width - textWidth) / 2), baseline,
+                                     font, color, width - 14);
+            };
+            drawLine(first, y + 17);
+            if (!second.empty())
+                drawLine(second, y + 35);
+        }), 44);
 
     auto *reset = new tsl::elm::CompactListItem(
         i18n::text("Reset all"), "0 dB");

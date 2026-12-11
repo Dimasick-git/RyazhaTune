@@ -40,14 +40,20 @@ tsl::elm::Element* EqualizerTuner::requestFocus(tsl::elm::Element*, tsl::FocusDi
     return this;
 }
 
+void EqualizerTuner::setFocused(bool focused) {
+    Element::setFocused(focused);
+    if (!focused) {
+        m_editing = false;
+        m_holdDirection = 0;
+    }
+}
+
 void EqualizerTuner::drawSeparators(tsl::gfx::Renderer* renderer) {
     renderer->drawRect(getX() + 7, getBottomBound() - 1, getWidth() - 14, 1,
                        aWithOpacity(tsl::separatorColor));
 }
 
 void EqualizerTuner::drawHighlight(tsl::gfx::Renderer* renderer) {
-    renderer->drawRoundedRect(getX() + 2, getY() + 2, getWidth() - 4, Height - 4,
-                              9.0f, aWithOpacity(tsl::selectionBGColor));
     if (m_editing) {
         renderer->drawRoundedRect(getX() + 5, getY() + 14, 3, Height - 28,
                                   1.5f, a(tsl::onTextColor));
@@ -60,7 +66,8 @@ void EqualizerTuner::draw(tsl::gfx::Renderer* renderer) {
     const s32 width = getWidth();
     const s32 left = x + 30;
     const s32 usable = width - 60;
-    const s32 column = usable / static_cast<s32>(BandCount);
+    const s32 bands = static_cast<s32>(BandCount);
+    const s32 column = usable / bands;
     const s32 zeroY = y + TrackBottom - (12 * TrackSpan) / 24;
     const tsl::Color dim = a(mutedText());
     const tsl::Color accent = a(tsl::onTextColor);
@@ -74,14 +81,14 @@ void EqualizerTuner::draw(tsl::gfx::Renderer* renderer) {
     }
 
     for (std::size_t band = 0; band < BandCount; ++band) {
-        const s32 cx = left + column * static_cast<s32>(band) + column / 2;
+        const s32 cx = left + (static_cast<s32>(band) * 2 + 1) * usable / (2 * bands);
         const s8 gain = m_gains[band];
         const s32 knobY = y + TrackBottom
                         - ((static_cast<int>(gain) + 12) * TrackSpan) / 24;
-        const bool selected = band == m_selected;
+        const bool selected = m_focused && band == m_selected;
 
         if (selected) {
-            renderer->drawRoundedRect(cx - 24, y + 8, 48, Height - 18, 8.0f,
+            renderer->drawRoundedRect(cx - column / 2 + 3, y + 8, column - 6, Height - 18, 8.0f,
                                       aWithOpacity(tsl::selectionBGColor));
         }
 
@@ -96,8 +103,9 @@ void EqualizerTuner::draw(tsl::gfx::Renderer* renderer) {
 
         const s32 fillTop = std::min(zeroY, knobY);
         const s32 fillHeight = std::max(3, std::abs(zeroY - knobY));
-        renderer->drawRoundedRect(cx - 2, fillTop, 4, fillHeight, 2.0f,
-                                  selected ? accent : a(tsl::trackBarFullColor));
+        const tsl::Color fill = m_processingEnabled
+            ? (selected ? accent : a(tsl::trackBarFullColor)) : dim;
+        renderer->drawRoundedRect(cx - 2, fillTop, 4, fillHeight, 2.0f, fill);
 
         renderer->drawRoundedRect(cx - 13, knobY - 5, 26, 10, 5.0f,
                                   selected ? accent : a(tsl::trackBarSliderBorderColor));
@@ -215,10 +223,12 @@ bool EqualizerTuner::onTouch(tsl::elm::TouchEvent event, s32 currX, s32 currY,
                              s32, s32, s32 initialX, s32 initialY) {
     const bool initialInside = inBounds(initialX, initialY);
     if (event == tsl::elm::TouchEvent::Touch && initialInside) {
-        m_dragging = true;
         m_selected = bandAt(currX);
+        const s32 localY = currY - getY();
+        m_dragging = localY >= TrackTop - 8 && localY <= TrackBottom + 8;
         tsl::shiftItemFocus(this);
-        requestGain(gainAt(currY));
+        if (m_dragging)
+            requestGain(gainAt(currY));
         return true;
     }
     if (event == tsl::elm::TouchEvent::Release) {
@@ -227,7 +237,6 @@ bool EqualizerTuner::onTouch(tsl::elm::TouchEvent event, s32 currX, s32 currY,
         return wasDragging;
     }
     if (m_dragging) {
-        m_selected = bandAt(currX);
         requestGain(gainAt(currY));
         return true;
     }

@@ -78,11 +78,13 @@ int main() {
         }
     }
 
-    const double bass_rms = FilteredRms(100.0f);
+    const double bass_rms = FilteredRms(30.0f);
+    const double cutoff_rms = FilteredRms(100.0f);
     const double mid_rms = FilteredRms(1'000.0f);
-    if (!(bass_rms > mid_rms * 1.7)) {
-        std::fprintf(stderr, "bass response too weak: bass=%f mid=%f\n",
-                     bass_rms, mid_rms);
+    // A +6 dB shelving filter gives half its boost in dB at the cutoff.
+    if (!(bass_rms > mid_rms * 1.8 && cutoff_rms > mid_rms * 1.35 && cutoff_rms < mid_rms * 1.5)) {
+        std::fprintf(stderr, "unexpected bass shelf: bass=%f cutoff=%f mid=%f\n",
+                     bass_rms, cutoff_rms, mid_rms);
         return 3;
     }
 
@@ -100,7 +102,68 @@ int main() {
         return 4;
     }
 
-    std::printf("equalizer tests passed (100 Hz RMS %.6f, 1 kHz RMS %.6f)\n",
-                bass_rms, mid_rms);
+    tune::impl::FiveBandEqualizer live;
+    tune::impl::EqualizerSettings settings{};
+    settings.gains_db[2] = -12;
+    const auto dry = MakeSine(1'000.0f, 0.25f, frames);
+    auto playback = dry;
+    live.SetSettings(settings);
+    live.Process(playback.data(), frames);
+    if (playback != dry) {
+        std::fputs("editing disabled gains changed PCM\n", stderr);
+        return 5;
+    }
+
+    settings.enabled = true;
+    live.SetSettings(settings);
+    live.Process(playback.data(), frames);
+    const double dry_rms = Rms(dry, frames / 2);
+    if (Rms(playback, frames / 2) >= dry_rms * 0.30) {
+        std::fputs("live enable did not apply the saved mid cut\n", stderr);
+        return 6;
+    }
+
+    settings.gains_db[2] = -6;
+    live.SetSettings(settings);
+    playback = dry;
+    live.Process(playback.data(), frames);
+    const double updated_rms = Rms(playback, frames / 2);
+    if (updated_rms <= dry_rms * 0.47 || updated_rms >= dry_rms * 0.54) {
+        std::fputs("moving an enabled band did not update the running filter\n", stderr);
+        return 7;
+    }
+
+    settings.enabled = false;
+    live.SetSettings(settings);
+    playback = dry;
+    constexpr std::size_t firstBuffer = 256;
+    live.Process(playback.data(), firstBuffer);
+    settings.gains_db[2] = 12;
+    live.SetSettings(settings);
+    live.Process(playback.data() + firstBuffer * 2, frames - firstBuffer);
+    constexpr std::size_t transitionSamples = tune::impl::FiveBandEqualizer::SampleRate / 50 * 2;
+    if (!std::equal(playback.begin() + transitionSamples, playback.end(),
+                    dry.begin() + transitionSamples)) {
+        std::fputs("live disable did not reach bit-exact bypass after the fade\n", stderr);
+        return 8;
+    }
+
+    constexpr std::array probes{30.0f, 300.0f, 1'000.0f, 3'000.0f, 18'000.0f};
+    for (std::size_t band = 0; band < probes.size(); ++band) {
+        tune::impl::EqualizerSettings cut{.enabled = true};
+        cut.gains_db[band] = -6;
+        live.SetSettings(cut);
+        auto tone = MakeSine(probes[band], 0.2f, frames);
+        const auto unfiltered = Rms(tone, frames / 2);
+        live.Process(tone.data(), frames);
+        const auto ratio = Rms(tone, frames / 2) / unfiltered;
+        if (ratio < 0.43 || ratio > 0.58) {
+            std::fprintf(stderr, "band %zu did not apply its live cut: %.3f\n", band + 1, ratio);
+            return 9;
+        }
+    }
+
+    std::printf("Equalizer tests passed (30 Hz %.6f, cutoff %.6f, 1 kHz %.6f, five live bands and bypass)\n",
+                bass_rms, cutoff_rms, mid_rms);
     return 0;
 }

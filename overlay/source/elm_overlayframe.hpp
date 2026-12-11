@@ -21,10 +21,12 @@
 class SysTuneOverlayFrame final : public tsl::elm::Element {
 public:
     explicit SysTuneOverlayFrame(std::string pageLeftName  = "",
-                                 std::string pageRightName = "")
+                                 std::string pageRightName = "",
+                                 bool showLanguageShortcut = true)
         : tsl::elm::Element()
         , m_pageLeftName(std::move(pageLeftName))
         , m_pageRightName(std::move(pageRightName))
+        , m_showLanguageShortcut(showLanguageShortcut)
     {
         ult::activeHeaderHeight = 97;
         ult::loadWallpaperFileWhenSafe();
@@ -130,7 +132,7 @@ public:
             "\uE0E0" + ult::GAP_2 + ult::OK    + ult::GAP_1 +
             (!m_pageLeftName.empty()  ? "\uE0ED" + ult::GAP_2 + m_pageLeftName  + ult::GAP_1 :
              !m_pageRightName.empty() ? "\uE0EE" + ult::GAP_2 + m_pageRightName + ult::GAP_1 :
-             "\uE0E2" + ult::GAP_2 + i18n::t(i18n::Str::Language) + ult::GAP_1);
+             m_showLanguageShortcut ? "\uE0E2" + ult::GAP_2 + i18n::t(i18n::Str::Language) + ult::GAP_1 : "");
 
         renderer->drawStringWithColoredSections(currentBottomLine, false, tsl::s_footerSpecialChars,
             buttonStartX, 693, 23, tsl::bottomTextColor, tsl::buttonColor);
@@ -189,7 +191,8 @@ public:
 
     bool onTouch(tsl::elm::TouchEvent event, s32 currX, s32 currY,
                  s32 prevX, s32 prevY, s32 initialX, s32 initialY) override {
-        if (!m_contentElement || !m_contentElement->inBounds(currX, currY))
+        if (!m_contentElement ||
+            (!m_contentElement->inBounds(currX, currY) && !m_contentElement->inBounds(initialX, initialY)))
             return false;
         return m_contentElement->onTouch(event, currX, currY, prevX, prevY, initialX, initialY);
     }
@@ -306,5 +309,6 @@ private:
     ScrollState        m_titleScroll;
     ScrollState        m_subScroll;
     //std::optional<Toast> m_toast;
+    bool m_showLanguageShortcut;
     std::function<bool(tsl::gfx::Renderer *)> m_drawBackground;
 };
