@@ -262,6 +262,9 @@ tsl::elm::Element* MainGui::createUI() {
                   : (g_player_right_dest == PlayerRightDest::Browse)   ? i18n::t(i18n::Str::Browse)
                   : i18n::t(i18n::Str::Settings);
     m_frame = new SysTuneOverlayFrame(/*pageLeft=*/"", m_right_label);
+    m_frame->setBackgroundDrawer([status = m_status_bar](tsl::gfx::Renderer *renderer) {
+        return status->drawAlbumBackground(renderer);
+    });
 
     m_list = new tsl::elm::List();
     m_list->addItem(m_status_bar, m_status_bar->preferredHeight(tsl::cfg::FramebufferWidth - 85));

@@ -40,7 +40,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 APP_TITLE	:=	RyazhTune
 
 # Defaults for standalone `make -C overlay` (root Makefile exports these).
-VERSION		?=	5.6.0
+VERSION		?=	5.6.5
 API_VERSION	?=	8
 
 TARGET		:=	RyazhTune-Overlay

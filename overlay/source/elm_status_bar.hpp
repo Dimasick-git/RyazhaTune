@@ -4,6 +4,8 @@
 #include "symbol.hpp"
 
 #include <functional>
+#include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 #include <atomic>
@@ -82,6 +84,9 @@ class StatusBar final : public tsl::elm::Element {
     // Leave the bitmap empty when the track has no decodable artwork.
     std::vector<u8> m_art_rgba4444;
     s32             m_art_loaded_size = -1;
+    std::unique_ptr<u8, decltype(&std::free)> m_album_background{nullptr, std::free};
+    s32              m_background_width = 0;
+    s32              m_background_height = 0;
     std::string     m_last_full_path;
     u8              m_no_song_ticks = 0;
 
@@ -91,6 +96,7 @@ class StatusBar final : public tsl::elm::Element {
     tsl::elm::Element *requestFocus(tsl::elm::Element *oldFocus, tsl::FocusDirection direction) override;
     bool onClick(u64 keys) override;
     void draw(tsl::gfx::Renderer *renderer) override;
+    bool drawAlbumBackground(tsl::gfx::Renderer *renderer);
     void layout(u16 parentX, u16 parentY, u16 parentWidth, u16 parentHeight) override;
     bool onTouch(tsl::elm::TouchEvent event, s32 currX, s32 currY, s32 prevX, s32 prevY, s32 initialX, s32 initialY) override;
 

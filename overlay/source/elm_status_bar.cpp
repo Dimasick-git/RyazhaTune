@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>    /* std::min */
+#include <array>
 #include <climits>
+#include <cmath>
 #include <memory>
 
 // =============================================================================
@@ -621,6 +623,85 @@ namespace {
         ++a.vcnt;
     }
 
+    static void roundAlbumCorners(u8 *pixels, int size) {
+        const int radius = std::min(14, size / 4);
+        for (int y = 0; y < radius; ++y) {
+            for (int x = 0; x < radius; ++x) {
+                const float dx = radius - x - 0.5f;
+                const float dy = radius - y - 0.5f;
+                const float edge = radius + 0.5f - std::sqrt(dx * dx + dy * dy);
+                const u8 alpha = static_cast<u8>(std::clamp(edge, 0.0f, 1.0f) * 15.0f + 0.5f);
+                for (const int row : {y, size - 1 - y}) {
+                    for (const int col : {x, size - 1 - x}) {
+                        u8 &ba = pixels[(row * size + col) * 2 + 1];
+                        ba = (ba & 0xF0) | alpha;
+                    }
+                }
+            }
+        }
+    }
+
+    static void buildAlbumBackground(const u8 *art, int size, u8 *output, int width, int height) {
+        constexpr int gridSide = 24;
+        using Rgb = std::array<float, 3>;
+        using Grid = std::array<std::array<Rgb, gridSide>, gridSide>;
+        Grid samples;
+        Grid scratch;
+        for (int y = 0; y < gridSide; ++y) {
+            const int sy = (2 * y + 1) * size / (2 * gridSide);
+            for (int x = 0; x < gridSide; ++x) {
+                const int sx = (2 * x + 1) * size / (2 * gridSide);
+                const u8 *p = art + (sy * size + sx) * 2;
+                samples[y][x] = {float(p[0] >> 4), float(p[0] & 15), float(p[1] >> 4)};
+            }
+        }
+
+        // Blur the small image first, then scale it to the player frame.
+        constexpr std::array<int, 5> weights{1, 4, 6, 4, 1};
+        for (const bool horizontal : {true, false}) {
+            const Grid &in = horizontal ? samples : scratch;
+            Grid &out = horizontal ? scratch : samples;
+            for (int y = 0; y < gridSide; ++y) {
+                for (int x = 0; x < gridSide; ++x) {
+                    Rgb sum{};
+                    for (int tap = 0; tap < static_cast<int>(weights.size()); ++tap) {
+                        const int offset = (tap - 2) * 2;
+                        const int sx = std::clamp(x + (horizontal ? offset : 0), 0, gridSide - 1);
+                        const int sy = std::clamp(y + (horizontal ? 0 : offset), 0, gridSide - 1);
+                        for (int c = 0; c < 3; ++c)
+                            sum[c] += in[sy][sx][c] * weights[tap] / 16.0f;
+                    }
+                    out[y][x] = sum;
+                }
+            }
+        }
+
+        constexpr u8 dither[4][4]{{0, 8, 2, 10}, {12, 4, 14, 6},
+                                  {3, 11, 1, 9}, {15, 7, 13, 5}};
+        const float xScale = (gridSide - 1.0f) / std::max(width - 1, 1);
+        const float yScale = (gridSide - 1.0f) / std::max(height - 1, 1);
+        for (int y = 0; y < height; ++y) {
+            const float sy = y * yScale;
+            const int y0 = std::min(static_cast<int>(sy), gridSide - 1);
+            const int y1 = std::min(y0 + 1, gridSide - 1);
+            for (int x = 0; x < width; ++x) {
+                const float sx = x * xScale;
+                const int x0 = std::min(static_cast<int>(sx), gridSide - 1);
+                const int x1 = std::min(x0 + 1, gridSide - 1);
+                const float threshold = (dither[y & 3][x & 3] + 0.5f) / 16.0f;
+                u8 rgb[3];
+                for (int c = 0; c < 3; ++c) {
+                    const float top = std::lerp(samples[y0][x0][c], samples[y0][x1][c], sx - x0);
+                    const float bottom = std::lerp(samples[y1][x0][c], samples[y1][x1][c], sx - x0);
+                    // Dim the blurred layer so the title and controls stay readable.
+                    rgb[c] = static_cast<u8>(std::lerp(top, bottom, sy - y0) * 0.52f + threshold);
+                }
+                *output++ = (rgb[0] << 4) | rgb[1];
+                *output++ = (rgb[2] << 4) | 0xF;
+            }
+        }
+    }
+
 } // namespace
 
 // =============================================================================
@@ -755,6 +836,30 @@ bool StatusBar::onClick(u64 keys) {
 // ---------------------------------------------------------------------------
 // draw
 // ---------------------------------------------------------------------------
+bool StatusBar::drawAlbumBackground(tsl::gfx::Renderer *renderer) {
+    if (m_art_rgba4444.empty()) return false;
+    const int width = tsl::cfg::FramebufferWidth;
+    const int height = tsl::cfg::FramebufferHeight;
+    if (width <= 0 || height <= 0) return false;
+
+    if (width != m_background_width || height != m_background_height) {
+        m_album_background.reset();
+        m_background_width = width;
+        m_background_height = height;
+        m_album_background.reset(static_cast<u8 *>(std::malloc(static_cast<size_t>(width) * height * 2)));
+        if (m_album_background)
+            buildAlbumBackground(m_art_rgba4444.data(), m_art_loaded_size,
+                                 m_album_background.get(), width, height);
+    }
+    if (!m_album_background) return false;
+
+    if (tsl::gfx::Renderer::s_opacity < 1.0f)
+        renderer->fillScreen(tsl::Color{0, 0, 0, 0});
+    renderer->drawBitmapRGBA4444(0, 0, width, height, m_album_background.get(),
+                                 tsl::gfx::Renderer::s_opacity, false);
+    return true;
+}
+
 void StatusBar::draw(tsl::gfx::Renderer *renderer) {
     const s32 art_sz  = artSize(this->getWidth());
     const s32 art_off = ArtOffset();
@@ -1207,6 +1312,7 @@ void StatusBar::update() {
             m_last_full_path.clear();
             m_art_loaded_size = -1;
             std::vector<u8>().swap(m_art_rgba4444);
+            m_album_background.reset();
             // Title and artist strings held through the between-track gap;
             // only cleared once we're confident nothing is playing.
             m_song_title_str  = "";
@@ -1248,6 +1354,10 @@ bool StatusBar::loadTrackDetails(const char *fullPath) {
 
     m_art_loaded_size = sz;
     m_art_rgba4444.clear();
+    // Release the previous background before allocating JPEG decoder buffers.
+    m_album_background.reset();
+    m_background_width = 0;
+    m_background_height = 0;
 
     const std::unique_ptr<FILE, decltype(&fclose)> file(fopen(fullPath, "rb"), fclose);
     if (!file) return true;
@@ -1338,6 +1448,7 @@ bool StatusBar::loadTrackDetails(const char *fullPath) {
         stbi_image_free(px);
     }
 
+    roundAlbumCorners(m_art_rgba4444.data(), sz);
     return true;
 }
 

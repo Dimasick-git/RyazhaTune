@@ -3,6 +3,7 @@
 #include <tesla.hpp>
 #include "strings.hpp"
 #include <atomic>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -33,13 +34,19 @@ public:
 
     ~SysTuneOverlayFrame() override = default;
 
+    void setBackgroundDrawer(std::function<bool(tsl::gfx::Renderer *)> draw) {
+        m_drawBackground = std::move(draw);
+    }
+
     // -----------------------------------------------------------------------
     void draw(tsl::gfx::Renderer *renderer) override {
-        if (ult::expandedMemory && !ult::refreshWallpaper.load(std::memory_order_acquire) &&
-            !ult::wallpaperData.empty() && ult::correctFrameSize)
-            renderer->drawWallpaper();
-        else
-            renderer->fillScreen(a(tsl::defaultBackgroundColor));
+        if (!m_drawBackground || !m_drawBackground(renderer)) {
+            if (ult::expandedMemory && !ult::refreshWallpaper.load(std::memory_order_acquire) &&
+                !ult::wallpaperData.empty() && ult::correctFrameSize)
+                renderer->drawWallpaper();
+            else
+                renderer->fillScreen(a(tsl::defaultBackgroundColor));
+        }
 
 #if USING_WIDGET_DIRECTIVE
         renderer->drawWidget();
@@ -299,4 +306,5 @@ private:
     ScrollState        m_titleScroll;
     ScrollState        m_subScroll;
     //std::optional<Toast> m_toast;
+    std::function<bool(tsl::gfx::Renderer *)> m_drawBackground;
 };
