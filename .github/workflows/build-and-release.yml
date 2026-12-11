@@ -199,6 +199,7 @@ jobs:
       - name: Формирование текста релиза
         if: needs.check-version.outputs.version_changed == 'true'
         id: changelog
+        shell: bash
         env:
           RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
         run: |
@@ -257,6 +258,7 @@ jobs:
 
       - name: Подготовка итогового описания релиза
         if: needs.check-version.outputs.version_changed == 'true'
+        shell: bash
         env:
           RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
         run: |
