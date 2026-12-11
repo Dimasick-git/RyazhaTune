@@ -890,12 +890,12 @@ void StatusBar::draw(tsl::gfx::Renderer *renderer) {
      * Drawn as a compact neon strip over the bottom of the album art instead
      * of consuming the text gap. This keeps the title/artist readable while
      * the bars still react immediately to the latest mono waveform snapshot. */
-    if (avail_w > 20) {
+    if (art_sz > 20) {
         constexpr int kBars = 32;
-        const s32 wave_x = art_sz > 20 ? art_x + 10 : this->getX() + 25;
-        const s32 wave_w = (art_sz > 20 ? art_sz : avail_w) - 20;
+        const s32 wave_x = art_x + 10;
+        const s32 wave_w = art_sz - 20;
         const s32 wave_h = 20;
-        const s32 wave_y = art_y + (art_sz > 20 ? art_sz - 18 : 13);
+        const s32 wave_y = art_y + art_sz - 18;
 
         s32 peak = 256;
         s32 energy[kBars] = {};
@@ -946,7 +946,7 @@ void StatusBar::draw(tsl::gfx::Renderer *renderer) {
         }
     }
 
-    const s32 title_y = this->getY() + layoutSpace(this->getWidth()) + 45;
+    const s32 title_y = this->getY() + art_sz + 45;
 
     if (this->m_truncated) {
         renderer->enableScissoring(this->getX() + 15, title_y - 22, avail_w, 28);
@@ -1173,7 +1173,7 @@ void StatusBar::draw(tsl::gfx::Renderer *renderer) {
 
 void StatusBar::layout(u16 parentX, u16 parentY, u16 parentWidth, u16 parentHeight) {
     s32 new_w = this->getWidth() + 9;
-    s32 new_h = layoutSpace(new_w) + 14 + tsl::style::ListItemDefaultHeight * 3;
+    s32 new_h = artSize(new_w) + 14 + tsl::style::ListItemDefaultHeight * 3;
     this->setBoundaries(parentX + 3, parentY, new_w, new_h);
 
     if (m_art_loaded_size != artSize(new_w) && !m_last_full_path.empty())
@@ -1350,7 +1350,7 @@ void StatusBar::update() {
 // ---------------------------------------------------------------------------
 bool StatusBar::loadTrackDetails(const char *fullPath) {
     const s32 sz = artSize(this->getWidth());
-    if (m_show_album_art && sz < 2) return false;
+    if (sz < 2) return false;
 
     m_art_loaded_size = sz;
     m_art_rgba4444.clear();

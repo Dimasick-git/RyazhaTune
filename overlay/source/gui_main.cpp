@@ -267,7 +267,7 @@ tsl::elm::Element* MainGui::createUI() {
     });
 
     m_list = new tsl::elm::List();
-    m_list->addItem(m_status_bar, m_status_bar->preferredHeight(tsl::cfg::FramebufferWidth - 85));
+    m_list->addItem(m_status_bar, StatusBar::preferredHeight(tsl::cfg::FramebufferWidth - 85));
 
     m_status_bar->setPageRightCallback([] {
         g_player_r_held.store(false, std::memory_order_release);

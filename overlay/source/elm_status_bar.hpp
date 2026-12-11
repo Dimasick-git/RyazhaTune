@@ -107,16 +107,15 @@ class StatusBar final : public tsl::elm::Element {
         m_on_page_right = std::move(cb);
     }
 
-    s32 preferredHeight(s32 contentWidth) const {
-        return layoutSpace(contentWidth) + 54 + tsl::style::ListItemDefaultHeight * 3;
+    static s32 preferredHeight(s32 contentWidth) {
+        return artSize(contentWidth) + 54 + tsl::style::ListItemDefaultHeight * 3;
     }
 
   private:
-    s32 artSize(s32 width) const {
-        return m_show_album_art && width > 30 ? (width - 30) * 9 / 10 : 0;
+    static s32 artSize(s32 width) {
+        return width > 30 ? (width - 30) * 9 / 10 : 0;
     }
-    s32 layoutSpace(s32 width) const { return m_show_album_art ? artSize(width) : 28; }
-    ALWAYS_INLINE s32 ArtOffset() { return layoutSpace(this->getWidth()) + 14; }
+    ALWAYS_INLINE s32 ArtOffset() { return artSize(this->getWidth()) + 14; }
 
     ALWAYS_INLINE constexpr s32 CenterOfLine(u8 line) {
         return (tsl::style::ListItemDefaultHeight * line) + (tsl::style::ListItemDefaultHeight / 2);
