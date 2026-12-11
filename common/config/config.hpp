@@ -147,6 +147,9 @@ void ensure_language_config();
 auto get_language(char* out, int max_len) -> int;
 void set_language(const char* language);
 
+bool get_show_album_art();
+void set_show_album_art(bool value);
+
 // Five-band equalizer for RyazhTune music or system/game output.
 TuneEqualizerSettings get_equalizer_settings();
 void set_equalizer_settings(const TuneEqualizerSettings& settings);

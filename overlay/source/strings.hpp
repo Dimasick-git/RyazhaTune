@@ -88,6 +88,7 @@ enum class Str : std::uint8_t {
     Selected,
     Remove,
     RemoveAll,
+    ShowAlbumArt,
     Count_
 };
 

@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>    /* std::min */
+#include <climits>
+#include <memory>
 
 // =============================================================================
 // Tag / art extraction helpers
@@ -25,11 +27,10 @@ namespace {
     char total_buffer[0x20] = "";
 
     void NullLastDot(char *str) {
-        char *end = str + strlen(str) - 1;
-        while (str != end) {
-            if (*end == '.') { *end = '\0'; return; }
-            end--;
-        }
+        char *slash = strrchr(str, '/');
+        char *filename = slash ? slash + 1 : str;
+        char *dot = strrchr(filename, '.');
+        if (dot && dot != filename) *dot = '\0';
     }
 
     static u32 be32(const u8 *p) {
@@ -52,6 +53,7 @@ namespace {
     struct ArtRegion {
         long   offset = -1;
         size_t size   = 0;
+        bool   front  = false;
         bool valid() const { return offset >= 0 && size > 0; }
     };
 
@@ -95,17 +97,58 @@ namespace {
         return result;
     }
 
-    /* Streaming ID3 frame scanner — reads directly from FILE, zero heap allocation.
+    static bool skipID3String(FILE *f, long end, bool wide) {
+        for (long pos = ftell(f); pos >= 0 && end - pos >= (wide ? 2 : 1);) {
+            const int first = fgetc(f);
+            const int second = wide ? fgetc(f) : 0;
+            if (first == EOF || second == EOF) return false;
+            if (first == 0 && second == 0) return true;
+            pos += wide ? 2 : 1;
+        }
+        return false;
+    }
+
+    static void readID3Picture(FILE *f, long end, u8 version, u8 flags, ArtRegion &art) {
+        // Compressed, encrypted and unsynchronised frames need a different byte stream.
+        if ((version == 3 && (flags & 0xC0)) || (version == 4 && (flags & 0x0E))) return;
+        const int prefix = version == 3 ? ((flags & 0x20) ? 1 : 0)
+                         : version == 4 ? ((flags & 0x40) ? 1 : 0) + ((flags & 0x01) ? 4 : 0)
+                         : 0;
+        if (end - ftell(f) < prefix + 3 || fseek(f, prefix, SEEK_CUR) != 0) return;
+
+        const int encoding = fgetc(f);
+        if (encoding < 0 || encoding > 3) return;
+        u8 format[4];
+        if (version == 2) {
+            if (end - ftell(f) < 5 || fread(format, 1, 3, f) != 3
+                || memcmp(format, "-->", 3) == 0) return;
+        } else {
+            const long mime = ftell(f);
+            if (mime < 0 || end - mime < 3) return;
+            if (end - mime >= 4 && fread(format, 1, 4, f) == 4
+                && memcmp(format, "-->", 4) == 0) return;
+            if (fseek(f, mime, SEEK_SET) != 0 || !skipID3String(f, end, false)) return;
+        }
+        if (ftell(f) >= end) return;
+        const int type = fgetc(f);
+        if (type == EOF || (art.valid() && type != 3)) return;
+        if (!skipID3String(f, end, encoding == 1 || encoding == 2)) return;
+
+        const long start = ftell(f);
+        if (start >= 0 && start < end) art = {start, static_cast<size_t>(end - start), type == 3};
+    }
+
+    /* Streaming ID3 frame scanner — reads directly from FILE.
      * 'ver' is the ID3 major version (2, 3, or 4); 'end' is the absolute file
      * offset one byte past the last byte of the ID3 tag block.
-     * Records art region as an absolute file offset so loadArt can seek straight
+     * Records art region as an absolute file offset so the decoder can seek straight
      * to it without keeping the tag data alive. */
-    static void scanID3Stream(FILE *f, u8 ver, long end, TrackTags &tags) {
+    static void scanID3Stream(FILE *f, u8 ver, long end, bool wantArt, TrackTags &tags) {
         constexpr size_t kTextMax = 512;
         u8 textBuf[kTextMax];
 
         while (true) {
-            if (tags.art.valid() && !tags.title.empty() && !tags.artist.empty()) break;
+            if ((!wantArt || tags.art.front) && !tags.title.empty() && !tags.artist.empty()) break;
 
             const long here = ftell(f);
             if (here < 0) break;
@@ -118,16 +161,8 @@ namespace {
                 if (sz == 0 || here + 6 + (long)sz > end) break;
                 const long frameEnd = here + 6 + (long)sz;
 
-                if (!tags.art.valid() && memcmp(fh,"PIC",3) == 0 && sz > 5) {
-                    /* enc(1) + image_format(3) + picture_type(1) */
-                    u8 tmp[5];
-                    if (fread(tmp,1,5,f) == 5) {
-                        u8 c;
-                        while (ftell(f) < frameEnd && fread(&c,1,1,f)==1 && c) {}
-                        const long imgStart = ftell(f);
-                        const long imgSize  = frameEnd - imgStart;
-                        if (imgSize > 0) tags.art = {imgStart, (size_t)imgSize};
-                    }
+                if (wantArt && !tags.art.front && memcmp(fh,"PIC",3) == 0) {
+                    readID3Picture(f, frameEnd, ver, 0, tags.art);
                 } else if (tags.title.empty() && memcmp(fh,"TT2",3) == 0) {
                     const size_t rd = std::min((size_t)sz, kTextMax);
                     if (fread(textBuf,1,rd,f) == rd)
@@ -145,23 +180,11 @@ namespace {
                 if (fread(fh,1,10,f) != 10 || !fh[0]) break;
                 const u32 sz = (ver == 4) ? syncsafe(fh+4) : be32(fh+4);
                 if (sz == 0) continue; /* zero-size padding frame; header already consumed */
-                if (here + 10 + (long)sz > end) break;
+                if (sz > static_cast<unsigned long>(end - here - 10)) break;
                 const long frameEnd = here + 10 + (long)sz;
 
-                if (!tags.art.valid() && memcmp(fh,"APIC",4) == 0) {
-                    u8 enc, c;
-                    if (fread(&enc,1,1,f) != 1) { fseek(f, frameEnd, SEEK_SET); continue; }
-                    while (ftell(f) < frameEnd && fread(&c,1,1,f)==1 && c) {}   /* MIME type */
-                    if (fread(&c,1,1,f) != 1)  { fseek(f, frameEnd, SEEK_SET); continue; }   /* picture type */
-                    if (enc == 1 || enc == 2) {
-                        u8 two[2];
-                        while (ftell(f)+1 < frameEnd && fread(two,1,2,f)==2 && (two[0]||two[1])) {}
-                    } else {
-                        while (ftell(f) < frameEnd && fread(&c,1,1,f)==1 && c) {}   /* description */
-                    }
-                    const long imgStart = ftell(f);
-                    const long imgSize  = frameEnd - imgStart;
-                    if (imgSize > 0) tags.art = {imgStart, (size_t)imgSize};
+                if (wantArt && !tags.art.front && memcmp(fh,"APIC",4) == 0) {
+                    readID3Picture(f, frameEnd, ver, fh[9], tags.art);
                 } else if (tags.title.empty() && memcmp(fh,"TIT2",4) == 0) {
                     const size_t rd = std::min((size_t)sz, kTextMax);
                     if (fread(textBuf,1,rd,f) == rd)
@@ -176,26 +199,32 @@ namespace {
         }
     }
 
-    static TrackTags readTagsMP3(FILE *f) {
-        fseek(f, 0, SEEK_SET);
+    static TrackTags readID3Tags(FILE *f, long limit, bool wantArt) {
+        const long start = ftell(f);
         u8 hdr[10];
+        if (start < 0 || limit - start < 10) return {};
         if (fread(hdr,1,10,f) != 10 || memcmp(hdr,"ID3",3) != 0) return {};
         const u8  ver     = hdr[3];
         const u8  flags   = hdr[5];
         const u32 tagSize = syncsafe(hdr + 6);
-        if (tagSize > 32u * 1024u * 1024u) return {};
+        if (ver < 2 || ver > 4 || (ver == 2 && (flags & 0x40))
+            || tagSize > 32u * 1024u * 1024u
+            || tagSize > static_cast<unsigned long>(limit - start - 10)) return {};
+        const long end = start + 10 + static_cast<long>(tagSize);
 
         /* Skip extended header (ID3v2.3/v2.4 only). */
         if ((flags & 0x40) && ver >= 3) {
             u8 ex[4];
-            if (fread(ex,1,4,f) != 4) return {};
+            if (tagSize < 4 || fread(ex,1,4,f) != 4) return {};
             const u32 exSz = (ver == 4) ? syncsafe(ex) : be32(ex);
-            if (exSz < 4) return {};
-            fseek(f, (long)(exSz - 4), SEEK_CUR);
+            if (ver == 4 && exSz < 4) return {};
+            const u32 remaining = ver == 4 ? exSz - 4 : exSz;
+            if (remaining > tagSize - 4 || fseek(f, static_cast<long>(remaining), SEEK_CUR) != 0)
+                return {};
         }
 
         TrackTags tags;
-        scanID3Stream(f, ver, 10 + (long)tagSize, tags);
+        scanID3Stream(f, ver, end, wantArt && !(flags & 0x80), tags);
         return tags;
     }
 
@@ -235,7 +264,33 @@ namespace {
         }
     }
 
-    static TrackTags readTagsFLAC(FILE *f) {
+    static void readFLACPicture(FILE *f, u32 len, ArtRegion &art) {
+        if (len < 32) return;
+        u8 header[8];
+        if (fread(header, 1, sizeof(header), f) != sizeof(header)) return;
+        const bool front = be32(header) == 3;
+        const u32 mimeLen = be32(header + 4);
+        if ((!front && art.valid()) || mimeLen > len - 32) return;
+
+        u8 value[4];
+        if (mimeLen == 3) {
+            if (fread(value, 1, 3, f) != 3 || memcmp(value, "-->", 3) == 0) return;
+        } else if (fseek(f, static_cast<long>(mimeLen), SEEK_CUR) != 0) {
+            return;
+        }
+        if (fread(value, 1, 4, f) != 4) return;
+        const u32 descriptionLen = be32(value);
+        if (descriptionLen > len - 32 - mimeLen
+            || fseek(f, static_cast<long>(descriptionLen) + 16, SEEK_CUR) != 0
+            || fread(value, 1, 4, f) != 4) return;
+
+        const u32 imageLen = be32(value);
+        const long offset = ftell(f);
+        if (offset >= 0 && imageLen > 0 && imageLen <= len - 32 - mimeLen - descriptionLen)
+            art = {offset, imageLen, front};
+    }
+
+    static TrackTags readTagsFLAC(FILE *f, bool wantArt) {
         TrackTags tags;
         fseek(f, 4, SEEK_SET);
         u8 bh[4];
@@ -246,83 +301,55 @@ namespace {
             if (len > 16*1024*1024) break;
             long blockDataStart = ftell(f);
 
-            if (type == 6 && !tags.art.valid()) {
-                u8 tmp[4];
-                if (fread(tmp,1,4,f)==4 && fread(tmp,1,4,f)==4) {
-                    u32 mlen = be32(tmp);
-                    if (mlen <= len) {
-                        fseek(f, (long)mlen, SEEK_CUR);
-                        if (fread(tmp,1,4,f)==4) {
-                            u32 dlen = be32(tmp);
-                            if (dlen <= len) {
-                                fseek(f, (long)dlen, SEEK_CUR);
-                                fseek(f, 16, SEEK_CUR);
-                                if (fread(tmp,1,4,f)==4) {
-                                    u32 ilen = be32(tmp);
-                                    if (ilen > 0) tags.art = {ftell(f), ilen};
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if (type == 4 && (tags.title.empty() || tags.artist.empty())) {
+            if (type == 6 && wantArt && !tags.art.front)
+                readFLACPicture(f, len, tags.art);
+            else if (type == 4 && (tags.title.empty() || tags.artist.empty()))
                 readFLACVorbisComment(f, len, tags.title, tags.artist);
-            }
 
             if (last) break;
-            if (tags.art.valid() && !tags.title.empty() && !tags.artist.empty()) break;
+            if ((!wantArt || tags.art.front) && !tags.title.empty() && !tags.artist.empty()) break;
             fseek(f, blockDataStart + (long)len, SEEK_SET);
         }
         return tags;
     }
 
-    static TrackTags readTagsWAV(FILE *f) {
+    static TrackTags readTagsWAV(FILE *f, bool wantArt) {
         fseek(f, 12, SEEK_SET);
         u8 ch[8];
         while (fread(ch,1,8,f) == 8) {
             const u32 sz = le32(ch+4);
-            if (sz > 32u * 1024u * 1024u) break;
             if (memcmp(ch,"id3 ",4) == 0 || memcmp(ch,"ID3 ",4) == 0) {
                 const long chunkStart = ftell(f);
-                const long chunkEnd   = chunkStart + (long)sz;
-
-                u8 id3hdr[10];
-                if (fread(id3hdr,1,10,f) != 10 || memcmp(id3hdr,"ID3",3) != 0) return {};
-                const u8  ver     = id3hdr[3];
-                const u8  flags   = id3hdr[5];
-                const u32 tagSize = syncsafe(id3hdr + 6);
-
-                if ((flags & 0x40) && ver >= 3) {
-                    u8 ex[4];
-                    if (fread(ex,1,4,f) != 4) return {};
-                    const u32 exSz = (ver == 4) ? syncsafe(ex) : be32(ex);
-                    if (exSz < 4) return {};
-                    fseek(f, (long)(exSz - 4), SEEK_CUR);
-                }
-
-                const long end = std::min(chunkEnd, chunkStart + (long)(10 + tagSize));
-                TrackTags tags;
-                scanID3Stream(f, ver, end, tags);
-                return tags;
+                if (chunkStart < 0 || sz > static_cast<unsigned long>(LONG_MAX - chunkStart)) return {};
+                return readID3Tags(f, chunkStart + static_cast<long>(sz), wantArt);
             }
-            fseek(f, (long)(sz + (sz & 1)), SEEK_CUR);
+            const auto skip = static_cast<unsigned long long>(sz) + (sz & 1);
+            if (skip > LONG_MAX || fseek(f, static_cast<long>(skip), SEEK_CUR) != 0) break;
         }
         return {};
     }
 
-    struct FileRegion { FILE *f; long end; };
+    struct FileRegion { FILE *f; long start; long end; };
 
     static int  fr_read(void *u, char *buf, int n) {
         auto *r = static_cast<FileRegion*>(u);
-        long avail = r->end - ftell(r->f);
+        const long pos = ftell(r->f);
+        if (pos < r->start) return 0;
+        const long avail = r->end - pos;
         if (avail <= 0) return 0;
         if (n > (int)avail) n = (int)avail;
         return (int)fread(buf, 1, (size_t)n, r->f);
     }
-    static void fr_skip(void *u, int n) { fseek(static_cast<FileRegion*>(u)->f, n, SEEK_CUR); }
+    static void fr_skip(void *u, int n) {
+        auto *r = static_cast<FileRegion*>(u);
+        const long pos = ftell(r->f);
+        if (pos < r->start || pos > r->end) return;
+        fseek(r->f, std::clamp(static_cast<long>(n), r->start - pos, r->end - pos), SEEK_CUR);
+    }
     static int  fr_eof(void *u) {
         auto *r = static_cast<FileRegion*>(u);
-        return ftell(r->f) >= r->end ? 1 : 0;
+        const long pos = ftell(r->f);
+        return pos < r->start || pos >= r->end || feof(r->f);
     }
     static constexpr stbi_io_callbacks k_stbi_cbs = { fr_read, fr_skip, fr_eof };
 
@@ -549,7 +576,7 @@ namespace {
         int  cur_oy;           /* output row we're currently filling      */
     };
 
-    static void flush_accum(ArtAccum &a) {
+    static void flush_accum(ArtAccum &a, int next_row) {
         if (a.vcnt == 0) return;
         u8 *row = a.out4444 + a.cur_oy * a.dst * 2;
         for (int ox = 0; ox < a.dst; ++ox) {
@@ -559,6 +586,9 @@ namespace {
             row[ox*2  ] = ((r >> 4) << 4) | (g >> 4);
             row[ox*2+1] = ((b >> 4) << 4) | 0xF;
         }
+        const size_t stride = static_cast<size_t>(a.dst) * 2;
+        for (int y = a.cur_oy + 1; y < next_row; ++y)
+            memcpy(a.out4444 + y * stride, row, stride);
         memset(a.vacc, 0, sizeof(u32) * a.dst * 3);
         a.vcnt = 0;
     }
@@ -568,7 +598,7 @@ namespace {
         const int oy = (int)((long long)sy * a.dst / a.sh);
 
         if (oy != a.cur_oy) {
-            flush_accum(a);
+            flush_accum(a, oy);
             a.cur_oy = oy;
         }
 
@@ -597,8 +627,10 @@ namespace {
 // StatusBar
 // =============================================================================
 
-StatusBar::StatusBar() {
+StatusBar::StatusBar() : m_show_album_art(config::get_show_album_art()) {
     i18n::syncFromConfig();
+    if (R_FAILED(tuneGetStatus(&this->m_playing)))
+        this->m_playing = false;
     if (R_FAILED(tuneGetRepeatMode(&this->m_repeat)))
         this->m_repeat = TuneRepeatMode_Off;
     if (R_FAILED(tuneGetShuffleMode(&this->m_shuffle)))
@@ -724,62 +756,41 @@ bool StatusBar::onClick(u64 keys) {
 // draw
 // ---------------------------------------------------------------------------
 void StatusBar::draw(tsl::gfx::Renderer *renderer) {
-    const s32 art_sz  = ArtSize();
+    const s32 art_sz  = artSize(this->getWidth());
     const s32 art_off = ArtOffset();
     const s32 avail_w = this->getWidth() - 30;
+    const s32 art_x = this->getX() + 15 + (avail_w - art_sz) / 2;
+    const s32 art_y = this->getY() + 11;
 
+    if (art_sz > 0 && m_art_loaded_size == art_sz && !m_art_rgba4444.empty()) {
+        renderer->drawBitmapRGBA4444(art_x, art_y, art_sz, art_sz, m_art_rgba4444.data(),
+                                     tsl::gfx::Renderer::s_opacity, false);
+    } else if (art_sz > 0) {
+        constexpr s32 border = 4;
+        renderer->drawRectAdaptive(art_x, art_y, art_sz, art_sz, a(0xA000));
+        renderer->drawRect(art_x, art_y, art_sz, border, a(0xffff));
+        renderer->drawRect(art_x, art_y + art_sz - border, art_sz, border, a(0xffff));
+        renderer->drawRect(art_x, art_y, border, art_sz, a(0xffff));
+        renderer->drawRect(art_x + art_sz - border, art_y, border, art_sz, a(0xffff));
 
-    /* --- Album art --- */
-    if (art_sz > 0) {
-        ensureArtScaled(art_sz);
-        if (!m_art_rgba4444.empty()) {
-            const s32 art_x = this->getX() + 15 + (avail_w - art_sz) / 2;
-
-            if (m_art_valid) {
-                renderer->drawBitmapRGBA4444(art_x, this->getY() + 11,
-                                             art_sz, art_sz, m_art_rgba4444.data(),
-                                             tsl::gfx::Renderer::s_opacity, false);
-            }
-
-            /* Overlay a music note when no real art was found. */
-            else {
-                /* 4-px white border drawn inside the art rectangle. */
-                constexpr s32 BORDER = 4;
-                const s32 art_y = this->getY() + 11;
-
-                // black fill FIRST (so border stays visible on top)
-                renderer->drawRectAdaptive(art_x, art_y, art_sz, art_sz, a(0xA000));
-
-                renderer->drawRect(art_x,                   art_y,                   art_sz, BORDER, a(0xffff)); /* top    */
-                renderer->drawRect(art_x,                   art_y + art_sz - BORDER, art_sz, BORDER, a(0xffff)); /* bottom */
-                renderer->drawRect(art_x,                   art_y,                   BORDER, art_sz, a(0xffff)); /* left   */
-                renderer->drawRect(art_x + art_sz - BORDER, art_y,                   BORDER, art_sz, a(0xffff)); /* right  */
-
-                constexpr u32         NOTE_FONT = 120;
-                constexpr const char *NOTE      = "\u266B";
-                const auto [note_w, note_h] = renderer->drawString(NOTE, false,
-                                                  0, 0, NOTE_FONT,
-                                                  tsl::style::color::ColorTransparent);
-                const s32 note_x = art_x + (art_sz - (s32)note_w) / 2 -2;
-                const s32 note_y = art_y  + (art_sz + (s32)note_h) / 2 -12;
-                renderer->drawString(NOTE, false, note_x, note_y,
-                                     NOTE_FONT, tsl::style::color::ColorText);
-            }
-        }
+        constexpr u32 note_font = 120;
+        constexpr const char *note = "\u266B";
+        const auto [note_w, note_h] = renderer->getTextDimensions(note, false, note_font);
+        const s32 note_x = art_x + (art_sz - static_cast<s32>(note_w)) / 2 - 2;
+        const s32 note_y = art_y + (art_sz + static_cast<s32>(note_h)) / 2 - 12;
+        renderer->drawString(note, false, note_x, note_y, note_font, tsl::style::color::ColorText);
     }
 
     /* --- Reactive audio visualizer ---
      * Drawn as a compact neon strip over the bottom of the album art instead
      * of consuming the text gap. This keeps the title/artist readable while
      * the bars still react immediately to the latest mono waveform snapshot. */
-    if (art_sz > 0) {
+    if (avail_w > 20) {
         constexpr int kBars = 32;
-        const s32 art_x  = this->getX() + 15 + (avail_w - art_sz) / 2;
-        const s32 art_y  = this->getY() + 11;
-        const s32 wave_x = art_x + 10;
-        const s32 wave_w = art_sz - 20;
+        const s32 wave_x = art_sz > 20 ? art_x + 10 : this->getX() + 25;
+        const s32 wave_w = (art_sz > 20 ? art_sz : avail_w) - 20;
         const s32 wave_h = 20;
-        const s32 wave_y = art_y + art_sz - 18;
+        const s32 wave_y = art_y + (art_sz > 20 ? art_sz - 18 : 13);
 
         s32 peak = 256;
         s32 energy[kBars] = {};
@@ -830,7 +841,7 @@ void StatusBar::draw(tsl::gfx::Renderer *renderer) {
         }
     }
 
-    const s32 title_y = this->getY() + art_sz + 4 + 20 + 10 + 11;
+    const s32 title_y = this->getY() + layoutSpace(this->getWidth()) + 45;
 
     if (this->m_truncated) {
         renderer->enableScissoring(this->getX() + 15, title_y - 22, avail_w, 28);
@@ -1057,12 +1068,11 @@ void StatusBar::draw(tsl::gfx::Renderer *renderer) {
 
 void StatusBar::layout(u16 parentX, u16 parentY, u16 parentWidth, u16 parentHeight) {
     s32 new_w = this->getWidth() + 9;
-    s32 art   = (new_w - 30) * 9 / 10;
-    s32 new_h = art + 14 + tsl::style::ListItemDefaultHeight * 3;
+    s32 new_h = layoutSpace(new_w) + 14 + tsl::style::ListItemDefaultHeight * 3;
     this->setBoundaries(parentX + 3, parentY, new_w, new_h);
 
-    if (m_art_scaled_size == 0 && !m_last_full_path.empty())
-        loadArt(m_last_full_path.c_str());
+    if (m_art_loaded_size != artSize(new_w) && !m_last_full_path.empty())
+        loadTrackDetails(m_last_full_path.c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1152,10 +1162,6 @@ void StatusBar::update() {
     if (pending != UINT32_MAX)
         tuneSeek(pending);
 
-    // Tracks consecutive ticks with no IPC track — used to debounce art
-    // teardown so the between-track gap doesn't flash the placeholder.
-    static u8 s_no_song_ticks = 0;
-
     if (R_FAILED(tuneGetStatus(&this->m_playing)))
         this->m_playing = false;
 
@@ -1165,7 +1171,7 @@ void StatusBar::update() {
         } else {
             std::memset(this->m_waveform, 0, sizeof(this->m_waveform));
         }
-        s_no_song_ticks = 0;  // song present — reset debounce
+        m_no_song_ticks = 0;  // song present — reset debounce
         const size_t length = std::strlen(path_buffer);
         char fullPath[FS_MAX_PATH];
         memcpy(fullPath, path_buffer, length + 1);
@@ -1184,7 +1190,7 @@ void StatusBar::update() {
             m_artist_counter      = 0;
             m_artist_truncated    = false;
 
-            if (loadArt(fullPath))
+            if (loadTrackDetails(fullPath))
                 m_last_full_path = fullPath;
         }
 
@@ -1195,19 +1201,12 @@ void StatusBar::update() {
     } else {
         // Debounce art teardown to avoid the placeholder flash during the
         // brief gap between tracks where the sysmodule has closed the old
-        // source but not yet opened the new one.  Title/stats clear
-        // immediately (text reset is less jarring); art is held for a few
-        // ticks so the old frame keeps displaying through the transition.
-        // Once the new song is detected, loadArt() replaces it atomically
-        // within the same update() call before draw() runs.
-        if (!m_last_full_path.empty() && ++s_no_song_ticks >= 10) {
-            s_no_song_ticks = 0;
+        // source but not yet opened the new one.
+        if (!m_last_full_path.empty() && ++m_no_song_ticks >= 10) {
+            m_no_song_ticks = 0;
             m_last_full_path.clear();
-            m_art_path.clear();
-            m_art_valid       = false;
-            m_art_scaled_size = 0;
-            m_art_rgba4444.clear();
-            m_art_rgba4444.shrink_to_fit();
+            m_art_loaded_size = -1;
+            std::vector<u8>().swap(m_art_rgba4444);
             // Title and artist strings held through the between-track gap;
             // only cleared once we're confident nothing is playing.
             m_song_title_str  = "";
@@ -1224,13 +1223,14 @@ void StatusBar::update() {
         m_artist_counter       = 0;
         m_artist_truncated     = false;
         this->m_stats    = {};
+        std::memset(m_waveform, 0, sizeof(m_waveform));
     }
 
-    const u32 current = this->m_stats.current_frame / this->m_stats.sample_rate;
-    const u32 total   = this->m_stats.total_frames   / this->m_stats.sample_rate;
-    this->m_percentage = std::clamp(
-        float(this->m_stats.current_frame) / float(this->m_stats.total_frames),
-        0.0f, 1.0f);
+    const u32 current = m_stats.sample_rate ? m_stats.current_frame / m_stats.sample_rate : 0;
+    const u32 total = m_stats.sample_rate ? m_stats.total_frames / m_stats.sample_rate : 0;
+    m_percentage = m_stats.total_frames
+        ? std::clamp(float(m_stats.current_frame) / float(m_stats.total_frames), 0.0f, 1.0f)
+        : 0.0f;
 
     /* Don't overwrite current_buffer while the user is touch-dragging —
        onTouch writes it live to track the thumb position. */
@@ -1240,64 +1240,51 @@ void StatusBar::update() {
 }
 
 // ---------------------------------------------------------------------------
-// loadArt
+// Track metadata and artwork
 // ---------------------------------------------------------------------------
-bool StatusBar::loadArt(const char *fullPath) {
-    const s32 sz = ArtSize();
-    if (sz <= 0) return false;
+bool StatusBar::loadTrackDetails(const char *fullPath) {
+    const s32 sz = artSize(this->getWidth());
+    if (m_show_album_art && sz < 2) return false;
 
-    m_art_path        = fullPath;
-    m_art_valid       = false;
-    m_art_scaled_size = 0;
+    m_art_loaded_size = sz;
+    m_art_rgba4444.clear();
 
-    const size_t needed = (size_t)sz * sz * 2;
-    m_art_rgba4444.resize(needed);
-
-    /* Black opaque in RGBA4444: byte0=0x00 (R4|G4), byte1=0x0F (B4|A4).
-       Not a uniform byte value so we fill in pairs. */
-    auto fill_placeholder = [&]() {
-        u8 *p = m_art_rgba4444.data(), *pend = p + needed;
-        while (p < pend) { *p++ = 0x00; *p++ = 0x0F; }
-        m_art_scaled_size = sz;
-    };
-
-    FILE *f = fopen(fullPath, "rb");
-    if (!f) { fill_placeholder(); return true; }
+    const std::unique_ptr<FILE, decltype(&fclose)> file(fopen(fullPath, "rb"), fclose);
+    if (!file) return true;
+    FILE *f = file.get();
 
     u8 magic[4] = {};
     fread(magic, 1, 4, f);
 
     TrackTags tags;
-    if      (memcmp(magic, "ID3",  3) == 0) tags = readTagsMP3(f);
-    else if (memcmp(magic, "fLaC", 4) == 0) tags = readTagsFLAC(f);
-    else if (memcmp(magic, "RIFF", 4) == 0) tags = readTagsWAV(f);
+    if (memcmp(magic, "ID3", 3) == 0 && fseek(f, 0, SEEK_SET) == 0)
+        tags = readID3Tags(f, LONG_MAX, m_show_album_art);
+    else if (memcmp(magic, "fLaC", 4) == 0)
+        tags = readTagsFLAC(f, m_show_album_art);
+    else if (memcmp(magic, "RIFF", 4) == 0)
+        tags = readTagsWAV(f, m_show_album_art);
 
     if (!tags.title.empty()) {
         m_song_title_str = std::move(tags.title);
         m_text_width     = 0;
     }
-            m_artist_str          = tags.artist.empty() ? i18n::t(i18n::Str::UnknownArtist) : std::move(tags.artist);
+    m_artist_str          = tags.artist.empty() ? i18n::t(i18n::Str::UnknownArtist) : std::move(tags.artist);
     m_artist_width        = 0;
     m_artist_scroll_offset = 0;
     m_artist_counter      = 0;
     m_artist_truncated    = false;
 
-    if (!tags.art.valid()) {
-        fclose(f);
-        fill_placeholder();
-        return true;
-    }
+    if (!tags.art.valid() || fseek(f, tags.art.offset, SEEK_SET) != 0) return true;
 
     /* Detect JPEG (FF D8) vs other formats (PNG etc.).
      * The streaming decoder only works for JPEG — other formats fall
      * through to the regular stbi_load path.                          */
     u8 magic2[2] = {};
-    fseek(f, tags.art.offset, SEEK_SET);
-    fread(magic2, 1, 2, f);
+    if (tags.art.size < 2 || fread(magic2, 1, 2, f) != 2) return true;
     const bool is_jpeg = (magic2[0] == 0xFF && magic2[1] == 0xD8);
 
-    fseek(f, tags.art.offset, SEEK_SET);
-    FileRegion fr{ f, tags.art.offset + (long)tags.art.size };
+    if (fseek(f, tags.art.offset, SEEK_SET) != 0) return true;
+    FileRegion fr{f, tags.art.offset, tags.art.offset + static_cast<long>(tags.art.size)};
 
     /* Dimension check via stbi_info (reads only the compressed header).
      *
@@ -1314,15 +1301,11 @@ bool StatusBar::loadArt(const char *fullPath) {
     int iw = 0, ih = 0, ich = 0;
     if (!stbi_info_from_callbacks(&k_stbi_cbs, &fr, &iw, &ih, &ich)
         || iw <= 0 || ih <= 0
-        || (long)iw * ih > kMaxPixels) {
-        fclose(f);
-        fill_placeholder();
-        return true;
-    }
+        || static_cast<long long>(iw) * ih > kMaxPixels) return true;
 
     /* Re-seek after stbi_info advanced the file pointer. */
-    fseek(f, tags.art.offset, SEEK_SET);
-    fr = { f, tags.art.offset + (long)tags.art.size };
+    if (fseek(f, tags.art.offset, SEEK_SET) != 0) return true;
+    const size_t needed = static_cast<size_t>(sz) * sz * 2;
 
     if (is_jpeg && sz <= kAccMaxSz) {
         /* ── Streaming JPEG path ──────────────────────────────────────────
@@ -1330,47 +1313,32 @@ bool StatusBar::loadArt(const char *fullPath) {
          * The full iw×ih×3 RGB output buffer is never allocated.
          * ArtAccum lives on the stack: vacc is kAccMaxSz×3×4 = 6 KB.    */
         ArtAccum accum{};
+        m_art_rgba4444.resize(needed);
         accum.out4444 = m_art_rgba4444.data();
         accum.dst     = sz;
         accum.sw      = iw;
         accum.sh      = ih;
         accum.cur_oy  = 0;
 
-        int dw = 0, dh = 0;
-        const bool ok = stream_jpeg(&k_stbi_cbs, &fr, &dw, &dh,
-                                    art_row_cb, &accum);
-        fclose(f);
-
-        if (!ok) { fill_placeholder(); return true; }
+        if (!stream_jpeg(&k_stbi_cbs, &fr, nullptr, nullptr, art_row_cb, &accum)) {
+            m_art_rgba4444.clear();
+            return true;
+        }
 
         /* Flush the final output row (the callback only flushes on
          * transitions, so the last accumulated row is still pending). */
-        flush_accum(accum);
+        flush_accum(accum, sz);
 
     } else {
         /* ── Fallback: regular stbi_load (non-JPEG or sz > kAccMaxSz) ─── */
         u8 *px = stbi_load_from_callbacks(&k_stbi_cbs, &fr, &iw, &ih, &ich, 3);
-        fclose(f);
-        if (!px) { fill_placeholder(); return true; }
+        if (!px) return true;
+        m_art_rgba4444.resize(needed);
         toRGBA4444_from_RGB(px, iw, ih, sz, m_art_rgba4444.data());
         stbi_image_free(px);
     }
 
-    m_art_scaled_size = sz;
-    m_art_valid       = true;
     return true;
-}
-
-// ---------------------------------------------------------------------------
-// ensureArtScaled
-// ---------------------------------------------------------------------------
-void StatusBar::ensureArtScaled(s32 size) {
-    if (size <= 0 || size == m_art_scaled_size) return;
-    const size_t needed = (size_t)size * size * 2;
-    m_art_rgba4444.resize(needed);
-    u8 *p = m_art_rgba4444.data(), *pend = p + needed;
-    while (p < pend) { *p++ = 0x00; *p++ = 0x0F; }
-    m_art_scaled_size = size;
 }
 
 // ---------------------------------------------------------------------------

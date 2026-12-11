@@ -414,6 +414,15 @@ void set_language(const char* language) {
     ini_puts("config", "language", language, CONFIG_PATH);
 }
 
+bool get_show_album_art() {
+    return ini_getbool("config", "show_album_art", true, CONFIG_PATH);
+}
+
+void set_show_album_art(bool value) {
+    create_config_dir();
+    ini_putl("config", "show_album_art", value, CONFIG_PATH);
+}
+
 TuneEqualizerSettings get_equalizer_settings() {
     g_cache.load();
     std::lock_guard<std::mutex> lk(g_cache.mu);

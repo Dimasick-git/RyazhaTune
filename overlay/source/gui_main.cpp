@@ -264,7 +264,7 @@ tsl::elm::Element* MainGui::createUI() {
     m_frame = new SysTuneOverlayFrame(/*pageLeft=*/"", m_right_label);
 
     m_list = new tsl::elm::List();
-    m_list->addItem(m_status_bar, StatusBar::PreferredHeight(tsl::cfg::FramebufferWidth - 85));
+    m_list->addItem(m_status_bar, m_status_bar->preferredHeight(tsl::cfg::FramebufferWidth - 85));
 
     m_status_bar->setPageRightCallback([] {
         g_player_r_held.store(false, std::memory_order_release);
@@ -1252,6 +1252,12 @@ tsl::elm::Element* SettingsGui::createUI() {
         return false;
     });
     m_list->addItem(startup_settings);
+
+    auto *album_art = new tsl::elm::CompactToggleListItem(
+        i18n::t(i18n::Str::ShowAlbumArt), config::get_show_album_art(),
+        i18n::t(i18n::Str::On), i18n::t(i18n::Str::Off));
+    album_art->setStateChangedListener(config::set_show_album_art);
+    m_list->addItem(album_art);
 
     auto exit_button = new tsl::elm::CompactSilentListItem(i18n::t(i18n::Str::StopRyazhTune));
     exit_button->setValue("\uE071", true);

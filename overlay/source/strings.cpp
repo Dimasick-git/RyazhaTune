@@ -97,6 +97,7 @@ constexpr std::array<Pair, static_cast<std::size_t>(Str::Count_)> kPairs = {{
     {"Selected", "Выбрано"},
     {"Remove", "Удалить"},
     {"Remove All", "Очистить все"},
+    {"Show Album Art", "Показывать обложку"},
 }};
 
 
@@ -181,6 +182,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kDe = 
     "Ausgewählt",
     "Entfernen",
     "Alle entfernen",
+    "Albumcover anzeigen",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kEs = {{
@@ -259,6 +261,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kEs = 
     "Seleccionado",
     "Eliminar",
     "Eliminar todo",
+    "Mostrar portada",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kFr = {{
@@ -337,6 +340,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kFr = 
     "Sélectionné",
     "Retirer",
     "Tout retirer",
+    "Afficher la pochette",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kIt = {{
@@ -415,6 +419,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kIt = 
     "Selezionato",
     "Rimuovi",
     "Rimuovi tutto",
+    "Mostra copertina",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kJa = {{
@@ -493,6 +498,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kJa = 
     "選択済み",
     "削除",
     "すべて削除",
+    "アルバムジャケットを表示",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kKo = {{
@@ -571,6 +577,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kKo = 
     "선택됨",
     "제거",
     "모두 제거",
+    "앨범 표지 표시",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kNl = {{
@@ -649,6 +656,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kNl = 
     "Geselecteerd",
     "Verwijderen",
     "Alles verwijderen",
+    "Albumhoes tonen",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kPl = {{
@@ -727,6 +735,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kPl = 
     "Wybrano",
     "Usuń",
     "Usuń wszystko",
+    "Pokaż okładkę albumu",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kPt = {{
@@ -805,6 +814,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kPt = 
     "Selecionado",
     "Remover",
     "Remover tudo",
+    "Mostrar capa do álbum",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kUk = {{
@@ -883,6 +893,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kUk = 
     "Вибрано",
     "Видалити",
     "Очистити все",
+    "Показувати обкладинку",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kZh = {{
@@ -961,6 +972,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kZh = 
     "已选择",
     "移除",
     "全部移除",
+    "显示专辑封面",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kZhCn = {{
@@ -1039,6 +1051,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kZhCn 
     "已选择",
     "移除",
     "全部移除",
+    "显示专辑封面",
 }};
 
 constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kZhTw = {{
@@ -1117,6 +1130,7 @@ constexpr std::array<const char *, static_cast<std::size_t>(Str::Count_)> kZhTw 
     "已選擇",
     "移除",
     "全部移除",
+    "顯示專輯封面",
 }};
 
 constexpr std::array<LocaleTable, 13> kLocaleTables = {{

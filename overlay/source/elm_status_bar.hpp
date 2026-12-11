@@ -78,24 +78,12 @@ class StatusBar final : public tsl::elm::Element {
 
     std::function<void()> m_on_page_right;
 
-    /* -----------------------------------------------------------------------
-     * Album art
-     *
-     * m_art_rgba4444    — the ONLY art buffer. Pre-sized with resize() before
-     *                     every load; written directly — no temp vector.
-     * m_art_scaled_size — side length (px) at which m_art_rgba4444 was built,
-     *                     or 0 if not yet loaded.
-     * m_art_valid       — true when real image data is present (not placeholder).
-     * m_art_path        — full path last passed to loadArt().
-     * m_last_full_path  — pre-committed by the constructor so layout() can
-     *                     trigger the initial load before the first draw().
-     * --------------------------------------------------------------------- */
-    std::string     m_art_path;
+    const bool      m_show_album_art;
+    // Leave the bitmap empty when the track has no decodable artwork.
     std::vector<u8> m_art_rgba4444;
-    s32             m_art_scaled_size = 0;
-    bool            m_art_valid = false;
-
+    s32             m_art_loaded_size = -1;
     std::string     m_last_full_path;
+    u8              m_no_song_ticks = 0;
 
   public:
     StatusBar();
@@ -113,14 +101,16 @@ class StatusBar final : public tsl::elm::Element {
         m_on_page_right = std::move(cb);
     }
 
-    static s32 PreferredHeight(s32 contentWidth) {
-        s32 art = (contentWidth - 30) * 9 / 10;   /* matches ArtSize() */
-        return art + 54 + tsl::style::ListItemDefaultHeight * 3;
+    s32 preferredHeight(s32 contentWidth) const {
+        return layoutSpace(contentWidth) + 54 + tsl::style::ListItemDefaultHeight * 3;
     }
 
   private:
-    ALWAYS_INLINE s32 ArtSize()   { return (this->getWidth() - 30) * 9 / 10; }
-    ALWAYS_INLINE s32 ArtOffset() { return ArtSize() + 14; }
+    s32 artSize(s32 width) const {
+        return m_show_album_art && width > 30 ? (width - 30) * 9 / 10 : 0;
+    }
+    s32 layoutSpace(s32 width) const { return m_show_album_art ? artSize(width) : 28; }
+    ALWAYS_INLINE s32 ArtOffset() { return layoutSpace(this->getWidth()) + 14; }
 
     ALWAYS_INLINE constexpr s32 CenterOfLine(u8 line) {
         return (tsl::style::ListItemDefaultHeight * line) + (tsl::style::ListItemDefaultHeight / 2);
@@ -148,8 +138,7 @@ class StatusBar final : public tsl::elm::Element {
         return {GetPlayStateX(), GetPlayStateY()};
     }
 
-    bool loadArt(const char *fullPath);
-    void ensureArtScaled(s32 size);
+    bool loadTrackDetails(const char *fullPath);
 
     void ActivateButton(int i);
     void CycleRepeat();
