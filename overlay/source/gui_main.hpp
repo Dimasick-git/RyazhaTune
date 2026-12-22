@@ -152,7 +152,7 @@ private:
     tsl::elm::ListItem  *m_queue_button   = nullptr;
     tsl::elm::ListItem  *m_browser_button = nullptr;
     tsl::elm::ListItem  *m_language_button = nullptr;
-    tsl::elm::ListItem  *m_equalizer_button = nullptr;
+    tsl::elm::ToggleListItem *m_equalizer_toggle = nullptr;
     u32                  m_last_count     = UINT32_MAX; /* sentinel — forces first refresh */
 
     /* Called directly by the PlaylistGui callback and by update() for the

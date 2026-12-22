@@ -65,39 +65,44 @@ void setBrowserReturnPath(const std::string& cwd, const std::string& root) {
 }
 
 // ---------------------------------------------------------------------------
-// Tri-state focus action used by the "Title Focus" and "Custom Focus"
-// cycling list items in SettingsGui.
+// Tri-state focus action used by "Title Focus", "HOME Focus" and "Custom Focus"
+// in SettingsGui.
 //
 //   Pass  — policy engine takes no action at title focus transitions
 //           (music simply keeps doing whatever it was doing).
 //   Play  — force music to play.
 //   Pause — force music to pause.
 //
-// A KEY_A press cycles: Pass -> Play -> Pause -> Pass -> ...
-//
-// Storage is unchanged from the previous pair-of-toggles UI — each list
-// item maps to two mutually-exclusive bool keys in config.ini — so
-// existing user configs are fully backward compatible.
+// Each is shown as two Switch 2 switches, "<title> — Play" and "<title> — Pause"
+// (addFocusToggles): at most one is on, both off is Pass. Storage is the same
+// pair of mutually-exclusive bool keys in config.ini as before, so existing
+// user configs are fully backward compatible.
 // ---------------------------------------------------------------------------
 namespace {
     enum class FocusMode { Pass, Play, Pause };
 
-    const char* focusLabel(FocusMode m) {
-        switch (m) {
-            case FocusMode::Play:  return i18n::t(i18n::Str::Play);
-            case FocusMode::Pause: return i18n::t(i18n::Str::Pause);
-            case FocusMode::Pass:
-            default:               return i18n::t(i18n::Str::Pass);
-        }
-    }
-
-    constexpr FocusMode focusNext(FocusMode m) {
-        switch (m) {
-            case FocusMode::Pass:  return FocusMode::Play;
-            case FocusMode::Play:  return FocusMode::Pause;
-            case FocusMode::Pause:
-            default:               return FocusMode::Pass;
-        }
+    // A focus setting as two Switch 2 switches, "<title> — Play" and "<title> — Pause": a switch has no third position,
+    // so the pair stands for the three states. At most one is on; both off is Pass. The config keys are the same as for
+    // the old cycling row.
+    void addFocusToggles(tsl::elm::List *list, const char *title, FocusMode initial,
+                         std::function<void(FocusMode)> apply) {
+        const std::string head = std::string(title) + " \u2014 ";
+        auto *play = new tsl::elm::CompactToggleListItem(
+            head + i18n::t(i18n::Str::Play), initial == FocusMode::Play,
+            i18n::t(i18n::Str::On), i18n::t(i18n::Str::Off));
+        auto *pause = new tsl::elm::CompactToggleListItem(
+            head + i18n::t(i18n::Str::Pause), initial == FocusMode::Pause,
+            i18n::t(i18n::Str::On), i18n::t(i18n::Str::Off));
+        play->setStateChangedListener([pause, apply](bool on) {
+            if (on) pause->setState(false);
+            apply(on ? FocusMode::Play : FocusMode::Pass);
+        });
+        pause->setStateChangedListener([play, apply](bool on) {
+            if (on) play->setState(false);
+            apply(on ? FocusMode::Pause : FocusMode::Pass);
+        });
+        list->addItem(play);
+        list->addItem(pause);
     }
 
     struct LanguageOption {
@@ -914,23 +919,35 @@ tsl::elm::Element* SettingsGui::createUI() {
     TuneEqualizerSettings equalizer_state{};
     const bool equalizer_enabled =
         R_SUCCEEDED(tuneGetEqualizerSettings(&equalizer_state)) && equalizer_state.enabled;
-    auto *equalizer_item = new tsl::elm::CompactListItem(
-        i18n::text("5-band EQ"),
-        equalizer_enabled ? equalizerTargetLabel(equalizer_state.target)
-                          : i18n::t(i18n::Str::Off));
-    equalizer_item->setValue(
-        equalizer_enabled ? equalizerTargetLabel(equalizer_state.target)
-                          : i18n::t(i18n::Str::Off),
-        !equalizer_enabled);
-    m_equalizer_button = equalizer_item;
-    equalizer_item->setClickListener([](u64 keys) -> bool {
+    // The EQ on/off is a Switch 2 switch, "Equalizer" as on the EQ page; the "5-band EQ" row still opens that page
+    // (target, preset and bands).
+    auto *equalizer_item = new tsl::elm::CompactToggleListItem(
+        i18n::text("Equalizer"), equalizer_enabled,
+        i18n::t(i18n::Str::On), i18n::t(i18n::Str::Off));
+    equalizer_item->setStateChangedListener([equalizer_item](bool enabled) {
+        TuneEqualizerSettings next{};
+        if (R_FAILED(tuneGetEqualizerSettings(&next)))
+            next = config::get_equalizer_settings();
+        next.enabled = enabled ? 1 : 0;
+        if (R_FAILED(tuneSetEqualizerSettings(&next))) {
+            if (tsl::notification)
+                tsl::notification->showNow(i18n::t(i18n::Str::GenericError));
+            equalizer_item->setState(!enabled);
+        }
+    });
+    m_equalizer_toggle = equalizer_item;
+    m_list->addItem(equalizer_item);
+
+    auto *equalizer_menu = new tsl::elm::CompactListItem(
+        i18n::text("5-band EQ"), ult::DROPDOWN_SYMBOL);
+    equalizer_menu->setClickListener([](u64 keys) -> bool {
         if (keys & HidNpadButton_A) {
             tsl::changeTo<EqualizerGui>();
             return true;
         }
         return false;
     });
-    m_list->addItem(equalizer_item);
+    m_list->addItem(equalizer_menu);
     
 
     // ---- Auto Play ----
@@ -987,9 +1004,9 @@ tsl::elm::Element* SettingsGui::createUI() {
         //                             Turn it OFF to expose the per-title
         //                             "Custom Focus" override below.
         //
-        //   Custom Focus  (tri-state cycle: Pass / Play / Pause) — only
+        //   Custom Focus  (tri-state Pass / Play / Pause, two switches
+        //                             "— Play" and "— Pause") — only
         //                             shown when Default Focus is OFF.
-        //                             Each KEY_A press cycles the state.
         //                             Storage:
         //
         //                               Pass  -> both keys absent
@@ -1030,37 +1047,23 @@ tsl::elm::Element* SettingsGui::createUI() {
             else if (config::has_title_enabled(tid) && config::get_title_enabled(tid))
                 initial = FocusMode::Play;
 
-            auto *custom_focus = new tsl::elm::CompactListItem(
-                i18n::t(i18n::Str::CustomFocus), focusLabel(initial));
-            // Render "Pass" faintly so it reads as "inactive", mirroring
-            // how a ToggleListItem renders its OFF value.
-            custom_focus->setValue(focusLabel(initial), initial == FocusMode::Pass);
-            custom_focus->setClickListener(
-                [custom_focus, state = initial, tid](u64 keys) mutable -> bool {
-                    if (keys & HidNpadButton_A) {
-                        state = focusNext(state);
-                        switch (state) {
-                            case FocusMode::Play:
-                                config::set_title_enabled(tid, true);
-                                config::clear_title_pause_on_start(tid);
-                                break;
-                            case FocusMode::Pause:
-                                config::clear_title_enabled(tid);
-                                config::set_title_pause_on_start(tid, true);
-                                break;
-                            case FocusMode::Pass:
-                            default:
-                                config::clear_title_enabled(tid);
-                                config::clear_title_pause_on_start(tid);
-                                break;
-                        }
-                        custom_focus->setValue(focusLabel(state),
-                                               state == FocusMode::Pass);
-                        return true;
-                    }
-                    return false;
-                });
-            m_list->addItem(custom_focus);
+            addFocusToggles(m_list, i18n::t(i18n::Str::CustomFocus), initial, [tid](FocusMode state) {
+                switch (state) {
+                    case FocusMode::Play:
+                        config::set_title_enabled(tid, true);
+                        config::clear_title_pause_on_start(tid);
+                        break;
+                    case FocusMode::Pause:
+                        config::clear_title_enabled(tid);
+                        config::set_title_pause_on_start(tid, true);
+                        break;
+                    case FocusMode::Pass:
+                    default:
+                        config::clear_title_enabled(tid);
+                        config::clear_title_pause_on_start(tid);
+                        break;
+                }
+            });
         }
     }
 
@@ -1137,7 +1140,7 @@ tsl::elm::Element* SettingsGui::createUI() {
     }
 
     // Title Focus — global default applied to any title whose per-title
-    // "Default Focus" is ON (the factory default). Cycling tri-state:
+    // "Default Focus" is ON (the factory default). Tri-state:
     //
     //   Pass  — no policy action on title focus transitions
     //           (music simply keeps doing whatever it was doing).
@@ -1145,8 +1148,8 @@ tsl::elm::Element* SettingsGui::createUI() {
     //   Pause — force music to pause on every title focus transition.
     //
     // Storage is unchanged (two mutually-exclusive bool keys,
-    // play_on_title / pause_on_title). The cycling widget just replaces
-    // the previous pair of ON/OFF toggles with a single list item.
+    // play_on_title / pause_on_title), shown as the two switches
+    // "— Play" and "— Pause" (addFocusToggles).
     //
     // Sits at the top of Miscellaneous so the user can set the
     // system-wide behaviour before drilling into per-title overrides.
@@ -1159,38 +1162,13 @@ tsl::elm::Element* SettingsGui::createUI() {
         else if (config::get_play_on_title())
             initial = FocusMode::Play;
 
-        auto *title_focus = new tsl::elm::CompactListItem(
-            i18n::t(i18n::Str::TitleFocus), focusLabel(initial));
-        title_focus->setValue(focusLabel(initial), initial == FocusMode::Pass);
-        title_focus->setClickListener(
-            [title_focus, state = initial](u64 keys) mutable -> bool {
-                if (keys & HidNpadButton_A) {
-                    state = focusNext(state);
-                    switch (state) {
-                        case FocusMode::Play:
-                            config::set_play_on_title(true);
-                            config::set_pause_on_title(false);
-                            break;
-                        case FocusMode::Pause:
-                            config::set_play_on_title(false);
-                            config::set_pause_on_title(true);
-                            break;
-                        case FocusMode::Pass:
-                        default:
-                            config::set_play_on_title(false);
-                            config::set_pause_on_title(false);
-                            break;
-                    }
-                    title_focus->setValue(focusLabel(state),
-                                          state == FocusMode::Pass);
-                    return true;
-                }
-                return false;
-            });
-        m_list->addItem(title_focus);
+        addFocusToggles(m_list, i18n::t(i18n::Str::TitleFocus), initial, [](FocusMode state) {
+            config::set_play_on_title(state == FocusMode::Play);
+            config::set_pause_on_title(state == FocusMode::Pause);
+        });
     }
 
-    // Home Focus — cycling tri-state for the HOME menu press.
+    // Home Focus — tri-state for the HOME menu press, as two switches.
     // Always visible regardless of what title is running.
     //
     //   Pass  → no action when pressing HOME (music keeps its current state).
@@ -1208,34 +1186,23 @@ tsl::elm::Element* SettingsGui::createUI() {
         else if (config::has_title_enabled(kHomeScreenTid) && config::get_title_enabled(kHomeScreenTid))
             home_initial = FocusMode::Play;
 
-        auto *home_focus = new tsl::elm::CompactListItem(
-            i18n::t(i18n::Str::HomeFocus), focusLabel(home_initial));
-        home_focus->setValue(focusLabel(home_initial), home_initial == FocusMode::Pass);
-        home_focus->setClickListener(
-            [home_focus, state = home_initial](u64 keys) mutable -> bool {
-                if (keys & HidNpadButton_A) {
-                    state = focusNext(state);
-                    switch (state) {
-                        case FocusMode::Play:
-                            config::set_title_enabled(kHomeScreenTid, true);
-                            config::clear_title_pause_on_start(kHomeScreenTid);
-                            break;
-                        case FocusMode::Pause:
-                            config::clear_title_enabled(kHomeScreenTid);
-                            config::set_title_pause_on_start(kHomeScreenTid, true);
-                            break;
-                        case FocusMode::Pass:
-                        default:
-                            config::clear_title_enabled(kHomeScreenTid);
-                            config::clear_title_pause_on_start(kHomeScreenTid);
-                            break;
-                    }
-                    home_focus->setValue(focusLabel(state), state == FocusMode::Pass);
-                    return true;
-                }
-                return false;
-            });
-        m_list->addItem(home_focus);
+        addFocusToggles(m_list, i18n::t(i18n::Str::HomeFocus), home_initial, [](FocusMode state) {
+            switch (state) {
+                case FocusMode::Play:
+                    config::set_title_enabled(kHomeScreenTid, true);
+                    config::clear_title_pause_on_start(kHomeScreenTid);
+                    break;
+                case FocusMode::Pause:
+                    config::clear_title_enabled(kHomeScreenTid);
+                    config::set_title_pause_on_start(kHomeScreenTid, true);
+                    break;
+                case FocusMode::Pass:
+                default:
+                    config::clear_title_enabled(kHomeScreenTid);
+                    config::clear_title_pause_on_start(kHomeScreenTid);
+                    break;
+            }
+        });
     }
 
     // Keep all boot and system-UI playback policies behind one deliberate
@@ -1363,15 +1330,11 @@ void SettingsGui::update() {
         m_language_button->setValue(kLanguages[currentLanguageIndex()].label);
     }
 
-    if (m_equalizer_button && s_equalizer_state_changed) {
+    if (m_equalizer_toggle && s_equalizer_state_changed) {
         s_equalizer_state_changed = false;
         TuneEqualizerSettings settings{};
-        if (R_SUCCEEDED(tuneGetEqualizerSettings(&settings))) {
-            m_equalizer_button->setValue(
-                settings.enabled ? equalizerTargetLabel(settings.target)
-                                 : i18n::t(i18n::Str::Off),
-                settings.enabled == 0);
-        }
+        if (R_SUCCEEDED(tuneGetEqualizerSettings(&settings)))
+            m_equalizer_toggle->setState(settings.enabled != 0);
     }
 }
 
