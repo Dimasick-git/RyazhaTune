@@ -66,17 +66,9 @@ jobs:
         id: version
         run: |
           VERSION=$(grep "export VERSION" Makefile | sed 's/.*:= *//' | xargs)
-          TAG="v$VERSION"
-          # A version-specific release note can name a suffixed tag.
-          shopt -s nullglob
-          NOTES=(.github/releases/"$VERSION"-*.md)
-          if (( ${#NOTES[@]} > 1 )); then
-            echo "Multiple release tags are configured for $VERSION" >&2
-            exit 1
-          elif (( ${#NOTES[@]} == 1 )); then
-            TAG=$(basename "${NOTES[0]}" .md)
-          fi
-          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          # Тег — сам номер версии, описание выпуска — .github/releases/<номер>.md
+          TAG="$VERSION"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid release tag: $TAG" >&2
             exit 1
           fi

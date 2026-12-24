@@ -1,5 +1,5 @@
 export GITHASH 		:= $(shell git -c safe.directory=$(CURDIR) rev-parse --short HEAD 2>/dev/null || echo unknown)
-export VERSION := 5.6.7
+export VERSION := 5.6.8
 export API_VERSION 	:= 8
 export WANT_FLAC 	:= 1
 export WANT_MP3 	:= 1
@@ -10,7 +10,7 @@ export WANT_WAV 	:= 1
 # используется оверлеем как штатная библиотечная возможность. Изменять pin
 # можно только вместе с полной devkitA64-проверкой CI.
 LIBRYAZHAHAND_REPO ?= https://github.com/Dimasick-git/libryazhahand-deko.git
-LIBRYAZHAHAND_PIN  ?= 9ca51ec3616262b0ff895f2d5fde4eb62c5c46e5
+LIBRYAZHAHAND_PIN  ?= 2069a3b5bb8fc33147aebdcc034f45b33be4cf60
 RYAZHAHAND_DIR     ?= overlay/lib/libryazhahand
 
 all: overlay nxExt module
